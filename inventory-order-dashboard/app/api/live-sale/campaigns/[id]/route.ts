@@ -63,7 +63,7 @@ function buildCampaignDetail(
     demandQuantity: number;
     paidQuantity: number;
     unresolvedQuantity: number;
-    sourceClaims: Array<{ claimId: string; claimNumber: string; customerName: string; communityName: string; quantity: number; createdAt: string }>;
+    sourceClaims: Array<{ claimId: string; claimNumber: string; customerId: string; customerName: string; quantity: number; createdAt: string }>;
   }>();
 
   for (const claim of hydratedClaims) {
@@ -79,7 +79,7 @@ function buildCampaignDetail(
     for (const item of claim.items as Array<Record<string, unknown>>) {
       const productId = typeof item.product_id === "string" && item.product_id ? item.product_id : null;
       const liveSaleProductId = typeof item.live_sale_product_id === "string" && item.live_sale_product_id ? item.live_sale_product_id : null;
-      const key = productId ?? `unresolved:${String(item.product_name)}:${String(item.specification)}`;
+      const key = productId ?? (liveSaleProductId ? `live:${liveSaleProductId}` : `unresolved:${String(item.product_name)}:${String(item.specification)}`);
       const current = procurementLines.get(key) ?? {
         productId,
         liveSaleProductId,
@@ -99,8 +99,8 @@ function buildCampaignDetail(
       current.sourceClaims.push({
         claimId: String(claim.id),
         claimNumber: String(claim.claim_number),
-        customerName: String(claim.customer_name || claim.community_name || "未配對客戶"),
-        communityName: String(claim.community_name || ""),
+        customerId: text(claim.customer_id),
+        customerName: text(claim.customer_name) || text(claim.line_name) || "未配對客戶",
         quantity,
         createdAt: String(claim.created_at),
       });
@@ -117,11 +117,12 @@ function buildCampaignDetail(
   );
   for (const liveProduct of liveSaleProducts) {
     const liveSaleProductId = typeof liveProduct.id === "string" ? liveProduct.id : "";
-    if (!liveSaleProductId || claimedLiveProductIds.has(liveSaleProductId)) continue;
+    if (!liveSaleProductId || claimedLiveProductIds.has(liveSaleProductId) || procurementLines.has(`live:${liveSaleProductId}`)) continue;
     const productId = typeof liveProduct.promoted_product_id === "string" && liveProduct.promoted_product_id
       ? liveProduct.promoted_product_id
       : null;
-    procurementLines.set(`live:${liveSaleProductId}`, {
+    if (productId && procurementLines.has(productId)) continue;
+    procurementLines.set(productId ?? `live:${liveSaleProductId}`, {
       productId,
       liveSaleProductId,
       productName: String(liveProduct.name || "未命名檔期商品"),
@@ -135,16 +136,21 @@ function buildCampaignDetail(
     });
   }
 
-  const procurement = [...procurementLines.values()].map((line) => {
+  const procurement = [...procurementLines.values()].map(({ sourceClaims, ...line }) => {
     const product = line.productId ? productById.get(line.productId) : undefined;
     const availableQuantity = product && product.available_stock !== null && product.available_stock !== undefined ? Number(product.available_stock) : null;
     let remaining = availableQuantity ?? 0;
-    const affectedCustomers: Array<{ claimId: string; claimNumber: string; customerName: string; communityName: string; quantity: number }> = [];
-    if (availableQuantity !== null) {
-      for (const source of [...line.sourceClaims].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    const affectedCustomers: Array<{ claimId: string; claimNumber: string; customerName: string; quantity: number }> = [];
+    const buyers = new Map<string, { id: string; name: string; quantity: number }>();
+    for (const source of sourceClaims.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+      const buyerId = source.customerId || source.claimId;
+      const buyer = buyers.get(buyerId);
+      if (buyer) buyer.quantity += source.quantity;
+      else buyers.set(buyerId, { id: buyerId, name: source.customerName, quantity: source.quantity });
+      if (availableQuantity !== null) {
         const unavailable = Math.max(0, source.quantity - Math.max(0, remaining));
         remaining -= source.quantity;
-        if (unavailable) affectedCustomers.push({ ...source, quantity: unavailable });
+        if (unavailable) affectedCustomers.push({ claimId: source.claimId, claimNumber: source.claimNumber, customerName: source.customerName, quantity: unavailable });
       }
     }
     return {
@@ -156,6 +162,7 @@ function buildCampaignDetail(
       purchaseQuantity: line.orderStatus === "未下單" ? 0 : availableQuantity === null ? null : Math.max(0, line.demandQuantity - availableQuantity),
       availabilityNote: product ? "已同步商品資料庫可售庫存" : "",
       shortageQuantity: line.orderStatus === "未下單" ? 0 : availableQuantity === null ? null : Math.max(0, line.demandQuantity - availableQuantity),
+      buyers: [...buyers.values()],
       affectedCustomers,
     };
   }).sort((a, b) => a.orderStatus.localeCompare(b.orderStatus, "zh-Hant") || b.demandQuantity - a.demandQuantity || a.productName.localeCompare(b.productName, "zh-Hant"));
@@ -232,7 +239,7 @@ export async function PATCH(request: NextRequest, { params }: Context) {
     const supabase = getSupabaseAdmin();
     const { data: currentCampaign, error: currentCampaignError } = await supabase
       .from("live_sale_campaigns")
-      .select("id, status")
+      .select("id, status, campaign_code")
       .eq("id", id)
       .maybeSingle();
     if (currentCampaignError) throw currentCampaignError;
@@ -274,27 +281,55 @@ export async function PATCH(request: NextRequest, { params }: Context) {
 
     if (action === "updateReceivedBatch") {
       const rawEntries = Array.isArray(body.entries) ? body.entries : [];
-      if (!rawEntries.length || rawEntries.length > 100) {
-        return NextResponse.json({ message: "請選擇 1 至 100 項商品批量更新。" }, { status: 400 });
+      if (!rawEntries.length) {
+        return NextResponse.json({ message: "沒有需要更新的到貨數量。" }, { status: 400 });
       }
-      const seenProductIds = new Set<string>();
-      const entries: Array<{ productId: string; receivedQuantity: number }> = [];
+      const formalEntries = new Map<string, number>();
+      const stagedEntries = new Map<string, number>();
       for (const rawEntry of rawEntries) {
         if (!rawEntry || typeof rawEntry !== "object") {
           return NextResponse.json({ message: "批量到貨資料不正確。" }, { status: 400 });
         }
         const entry = rawEntry as Record<string, unknown>;
         const productId = text(entry.productId);
-        const receivedQuantity = nonNegativeInteger(entry.receivedQuantity);
-        if (!uuidPattern.test(productId) || receivedQuantity === undefined || receivedQuantity === null || seenProductIds.has(productId)) {
+        const liveSaleProductId = text(entry.liveSaleProductId);
+        const target = productId || liveSaleProductId;
+        const entries = productId ? formalEntries : stagedEntries;
+        const receivedQuantity = entry.receivedQuantity;
+        if (!uuidPattern.test(target) || Boolean(productId && liveSaleProductId) || entries.has(target) ||
+          typeof receivedQuantity !== "number" || !Number.isInteger(receivedQuantity) || receivedQuantity < (productId ? 0 : 1) || receivedQuantity > 2147483647) {
           return NextResponse.json({ message: "批量到貨資料不正確，請確認商品與數量。" }, { status: 400 });
         }
-        seenProductIds.add(productId);
-        entries.push({ productId, receivedQuantity });
+        entries.set(target, receivedQuantity);
+      }
+
+      if (stagedEntries.size) {
+        const { data: stagedProducts, error } = await supabase
+          .from("live_sale_products")
+          .select("id, promoted_product_id")
+          .eq("campaign_id", id)
+          .in("id", [...stagedEntries.keys()]);
+        if (error) throw error;
+        if (stagedProducts.length !== stagedEntries.size) {
+          return NextResponse.json({ message: "有檔期商品已不存在，請重新整理後再更新。" }, { status: 409 });
+        }
+        for (const staged of stagedProducts) {
+          if (staged.promoted_product_id && formalEntries.has(staged.promoted_product_id)) {
+            return NextResponse.json({ message: "有商品已轉為正式商品且重複修改，請重新整理後再更新。" }, { status: 409 });
+          }
+        }
+        // 正式商品建立沿用既有流程；所有到貨與庫存異動則交給同一次批量交易。
+        for (const [liveSaleProductId, receivedQuantity] of stagedEntries) {
+          const promoted = await promoteLiveSaleProduct(currentCampaign, liveSaleProductId);
+          if (formalEntries.has(promoted.product.id)) {
+            return NextResponse.json({ message: "有商品重複修改，請重新整理後再更新。" }, { status: 409 });
+          }
+          formalEntries.set(promoted.product.id, receivedQuantity);
+        }
       }
       const { data, error } = await supabase.rpc("set_live_sale_received_quantities", {
         p_campaign_id: id,
-        p_entries: entries,
+        p_entries: [...formalEntries].sort(([left], [right]) => left.localeCompare(right)).map(([productId, receivedQuantity]) => ({ productId, receivedQuantity })),
         p_performed_by: auth.context.profile.displayName,
       });
       if (error) throw error;

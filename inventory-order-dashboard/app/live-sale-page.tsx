@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type Product = {
   id: string | number;
@@ -106,6 +106,7 @@ type Procurement = {
   availableQuantity: number | null;
   purchaseQuantity: number | null;
   shortageQuantity: number | null;
+  buyers: Array<{ id: string; name: string; quantity: number }>;
   affectedCustomers: Array<{
     claimId: string;
     claimNumber: string;
@@ -114,6 +115,18 @@ type Procurement = {
   }>;
 };
 type ProcurementOrderFilter = "全部" | "已下單" | "未下單";
+const receiptKeyFor = (line: Procurement) => line.liveSaleProductId ?? line.productId;
+const procurementRowKey = (line: Procurement) => receiptKeyFor(line) ?? JSON.stringify([line.productName, line.specification]);
+
+function ProcurementBuyers({ buyers }: { buyers: Procurement["buyers"] }) {
+  return buyers?.length ? (
+    <span className="mt-1 block break-words text-xs leading-5 text-[#45634C]">
+      <span className="font-semibold">訂購者：</span>
+      {buyers.map((buyer) => buyer.quantity > 1 ? `${buyer.name}（${buyer.quantity} 件）` : buyer.name).join("、")}
+    </span>
+  ) : null;
+}
+
 type Detail = {
   campaign: Campaign;
   claims: Claim[];
@@ -1230,13 +1243,15 @@ function CampaignDetailPage({
   catalog,
   openOrder,
   openProduct,
+  onInventoryChanged,
   back,
   onDeleted,
 }: {
   campaignId: string;
   catalog: Product[];
   openOrder: (id: string) => void;
-  openProduct: (id: string) => void;
+  openProduct: (id: string, campaignId: string) => void;
+  onInventoryChanged: () => Promise<void>;
   back: () => void;
   onDeleted: () => Promise<void>;
 }) {
@@ -1270,10 +1285,9 @@ function CampaignDetailPage({
   const [procurementShortageOnly, setProcurementShortageOnly] = useState(false);
   const [receivedDrafts, setReceivedDrafts] = useState<Record<string, string>>({});
   const [receivedErrors, setReceivedErrors] = useState<Record<string, string>>({});
-  const [receivingProductId, setReceivingProductId] = useState("");
-  const [batchReceiptMode, setBatchReceiptMode] = useState(false);
-  const [selectedReceiptProductIds, setSelectedReceiptProductIds] = useState<string[]>([]);
+  const [receiptFeedback, setReceiptFeedback] = useState<{ message: string; type: "success" | "error" } | null>(null);
   const [savingReceiptBatch, setSavingReceiptBatch] = useState(false);
+  const receiptWrite = useRef({ inProgress: false, revision: 0 });
   const catalogById = useMemo(
     () => new Map(catalog.map((item) => [String(item.id), item])),
     [catalog],
@@ -1301,8 +1315,8 @@ function CampaignDetailPage({
     return hasUnmatchedCost ? null : total;
   }, [catalogById, detail?.claims, liveProductById]);
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     try {
       const [detailResponse, inboxResponse, liveProductsResponse] = await Promise.all([
         fetch(`/api/live-sale/campaigns/${campaignId}`),
@@ -1326,20 +1340,26 @@ function CampaignDetailPage({
       setDetail(next);
       setInbox(inboxData.inbox ?? []);
       setLiveProducts(liveProductsData.products ?? []);
-      setName(next.campaign.name);
-      setStatus(next.campaign.status);
-      setStartDate(next.campaign.start_date);
-      setEndDate(next.campaign.end_date ?? "");
-      setNote(next.campaign.note);
-      setSourceSpreadsheetUrl(next.campaign.source_spreadsheet_url ?? "");
-      setError("");
+      if (showLoading) {
+        setName(next.campaign.name);
+        setStatus(next.campaign.status);
+        setStartDate(next.campaign.start_date);
+        setEndDate(next.campaign.end_date ?? "");
+        setNote(next.campaign.note);
+        setSourceSpreadsheetUrl(next.campaign.source_spreadsheet_url ?? "");
+        setError("");
+      }
+      return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "無法讀取連線檔期。");
+      if (showLoading) setError(reason instanceof Error ? reason.message : "無法讀取連線檔期。");
+      return false;
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   };
   const refreshClaimUpdates = useCallback(async (showNotice = false) => {
+    if (receiptWrite.current.inProgress) return;
+    const revision = receiptWrite.current.revision;
     setSyncingClaims(true);
     try {
       const [detailResponse, inboxResponse] = await Promise.all([
@@ -1350,6 +1370,7 @@ function CampaignDetailPage({
         detailResponse.json(),
         inboxResponse.json(),
       ]);
+      if (revision !== receiptWrite.current.revision) return;
       if (!detailResponse.ok) throw new Error(detailData.message ?? "無法同步喊單。");
       if (!inboxResponse.ok) throw new Error(inboxData.message ?? "無法同步 LINE 私訊。");
       setDetail(detailData as Detail);
@@ -1357,121 +1378,69 @@ function CampaignDetailPage({
       if (showNotice) setNotice("已同步喊單；符合下單規則的新 LINE 私訊會顯示在待確認區。");
       setError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "無法同步喊單。");
+      if (revision === receiptWrite.current.revision) setError(reason instanceof Error ? reason.message : "無法同步喊單。");
     } finally {
       setSyncingClaims(false);
     }
   }, [campaignId]);
-  const saveReceivedQuantity = async (line: Procurement, value: string) => {
-    const receiptKey = line.productId ?? line.liveSaleProductId;
-    if (!receiptKey) return;
-    const currentReceivedQuantity = line.receivedQuantity ?? 0;
-    const enteredValue = value.trim();
-    if (!enteredValue) {
-      const message = "請輸入到貨累計數量。";
-      setError(message);
-      setReceivedErrors((current) => ({ ...current, [receiptKey]: message }));
-      setReceivedDrafts((current) => ({ ...current, [receiptKey]: String(currentReceivedQuantity) }));
-      return;
-    }
-    const receivedQuantity = Number(enteredValue);
-    if (!Number.isInteger(receivedQuantity) || receivedQuantity < 0) {
-      const message = "到貨數量請填寫零或正整數。";
-      setError(message);
-      setReceivedErrors((current) => ({ ...current, [receiptKey]: message }));
-      setReceivedDrafts((current) => ({ ...current, [receiptKey]: String(currentReceivedQuantity) }));
-      return;
-    }
-    if (receivedQuantity === currentReceivedQuantity) {
-      setReceivedErrors((current) => ({ ...current, [receiptKey]: "" }));
-      return;
-    }
-    setReceivingProductId(receiptKey);
-    setError("");
-    setNotice("");
-    setReceivedErrors((current) => ({ ...current, [receiptKey]: "" }));
-    try {
-      const response = await fetch(`/api/live-sale/campaigns/${campaignId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          line.productId
-            ? { action: "updateReceived", productId: line.productId, receivedQuantity }
-            : { action: "receiveUnclaimed", liveSaleProductId: line.liveSaleProductId, receivedQuantity },
-        ),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message ?? "無法更新到貨數量。");
-      setReceivedDrafts((current) => ({ ...current, [receiptKey]: String(receivedQuantity) }));
-      setNotice(line.productId ? "已更新累計到貨數量，商品資料庫可售庫存也已同步。" : "已建立正式商品並入庫，商品資料庫可售庫存也已同步。");
-      await load();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "無法更新到貨數量。";
-      setError(message);
-      setReceivedErrors((current) => ({ ...current, [receiptKey]: message }));
-      setReceivedDrafts((current) => ({ ...current, [receiptKey]: String(currentReceivedQuantity) }));
-    } finally {
-      setReceivingProductId("");
-    }
-  };
-  const toggleReceiptProduct = (productId: string) => {
-    setSelectedReceiptProductIds((current) => current.includes(productId)
-      ? current.filter((id) => id !== productId)
-      : [...current, productId]);
-  };
   const saveReceivedBatch = async () => {
-    const lines = procurement.filter((line) => line.productId && selectedReceiptProductIds.includes(line.productId));
-    if (!lines.length) {
-      setError("請先勾選要更新到貨數量的已下單商品。");
-      return;
-    }
-    const entries: Array<{ productId: string; receivedQuantity: number }> = [];
+    if (!detail || detail.campaign.status === "已封存" || receiptWrite.current.inProgress) return;
+    const lines = new Map(detail.procurement.map((line) => [receiptKeyFor(line), line]));
+    const entries: Array<{ productId?: string; liveSaleProductId?: string; receivedQuantity: number }> = [];
     const nextErrors: Record<string, string> = {};
-    for (const line of lines) {
-      const productId = line.productId!;
-      const enteredValue = (receivedDrafts[productId] ?? String(line.receivedQuantity ?? 0)).trim();
+    let missingProduct = false;
+    for (const [key, draft] of Object.entries(receivedDrafts)) {
+      const line = lines.get(key);
+      if (!line) { missingProduct = true; continue; }
+      const enteredValue = draft.trim();
       const receivedQuantity = Number(enteredValue);
-      if (!enteredValue || !Number.isInteger(receivedQuantity) || receivedQuantity < 0) {
-        nextErrors[productId] = "到貨數量請填寫零或正整數。";
+      if (!/^\d+$/.test(enteredValue) || receivedQuantity > 2147483647) {
+        nextErrors[key] = "請輸入有效的零或正整數。";
         continue;
       }
-      entries.push({ productId, receivedQuantity });
+      if (receivedQuantity === (line.receivedQuantity ?? 0)) continue;
+      if (line.productId) entries.push({ productId: line.productId, receivedQuantity });
+      else if (line.liveSaleProductId) entries.push({ liveSaleProductId: line.liveSaleProductId, receivedQuantity });
     }
-    if (Object.keys(nextErrors).length) {
-      setReceivedErrors((current) => ({ ...current, ...nextErrors }));
-      setError("請先修正標示的到貨數量。");
+    setReceivedErrors(nextErrors);
+    if (missingProduct || Object.keys(nextErrors).length) {
+      setReceiptFeedback({
+        type: "error",
+        message: missingProduct ? "部分商品已不在清單。請取消本次修改後重新確認。" : "請先修正標示的到貨數量（含目前篩選未顯示的商品）。",
+      });
       return;
     }
-    const changedEntries = entries.filter((entry) => {
-      const line = lines.find((item) => item.productId === entry.productId);
-      return entry.receivedQuantity !== (line?.receivedQuantity ?? 0);
-    });
-    if (!changedEntries.length) {
-      setNotice("已選商品的到貨累計沒有變更。");
+    if (!entries.length) {
+      setReceivedDrafts({});
+      setReceiptFeedback({ type: "success", message: "到貨累計沒有變更。" });
       return;
     }
+
+    receiptWrite.current.inProgress = true;
+    receiptWrite.current.revision += 1;
     setSavingReceiptBatch(true);
-    setError("");
-    setNotice("");
+    setReceiptFeedback(null);
     try {
       const response = await fetch(`/api/live-sale/campaigns/${campaignId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "updateReceivedBatch", entries: changedEntries }),
+        body: JSON.stringify({ action: "updateReceivedBatch", entries }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "無法批量更新到貨數量。");
-      setReceivedDrafts((current) => ({
-        ...current,
-        ...Object.fromEntries(changedEntries.map((entry) => [entry.productId, String(entry.receivedQuantity)])),
-      }));
-      setSelectedReceiptProductIds([]);
-      setBatchReceiptMode(false);
-      setNotice(`已批量更新 ${changedEntries.length} 項商品的到貨累計，庫存已同步。`);
-      await load();
+      void onInventoryChanged().catch(() => undefined);
+      const refreshed = await load(false);
+      setReceivedDrafts({});
+      setReceiptFeedback({
+        type: "success",
+        message: refreshed
+          ? `已更新 ${entries.length} 項到貨數量，庫存已同步。`
+          : `已儲存 ${entries.length} 項到貨數量，但清單未能重新讀取；請稍後重新整理確認。`,
+      });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "無法批量更新到貨數量。");
+      setReceiptFeedback({ type: "error", message: reason instanceof Error ? reason.message : "無法批量更新到貨數量。" });
     } finally {
+      receiptWrite.current.inProgress = false;
       setSavingReceiptBatch(false);
     }
   };
@@ -1482,8 +1451,7 @@ function CampaignDetailPage({
       setCustomersLoaded(false);
       setReceivedDrafts({});
       setReceivedErrors({});
-      setSelectedReceiptProductIds([]);
-      setBatchReceiptMode(false);
+      setReceiptFeedback(null);
       setClaimSearch("");
       setProcurementSearch("");
       setProcurementCategory("");
@@ -1674,6 +1642,49 @@ function CampaignDetailPage({
 
   const { campaign, claims, summary, procurement } = detail;
   const campaignArchived = campaign.status === "已封存";
+  const pendingReceiptCount = Object.keys(receivedDrafts).length;
+  const renderReceiptInput = (line: Procurement) => {
+    const key = receiptKeyFor(line);
+    if (!key) return <span className="text-xs text-[#8D877E]">請先核對商品</span>;
+    const savedValue = String(line.receivedQuantity ?? 0);
+    const draft = receivedDrafts[key];
+    const inputError = receivedErrors[key];
+    return (
+      <label className="block text-right text-xs font-semibold text-[#6F6960]" onClick={(event) => event.stopPropagation()}>
+        <span className="md:sr-only">到貨累計</span>
+        <input
+          type="number"
+          min="0"
+          max={2147483647}
+          step="1"
+          inputMode="numeric"
+          aria-label={`${line.productName} 累計到貨數量`}
+          aria-invalid={Boolean(inputError)}
+          disabled={campaignArchived || savingReceiptBatch}
+          value={draft ?? savedValue}
+          onChange={(event) => {
+            const value = event.target.value;
+            setReceivedDrafts((current) => {
+              const next = { ...current };
+              if (/^\d+$/.test(value) && Number(value) === Number(savedValue)) delete next[key];
+              else next[key] = value;
+              return next;
+            });
+            setReceivedErrors((current) => ({ ...current, [key]: "" }));
+            setReceiptFeedback(null);
+          }}
+          className={`mt-1 h-10 w-full rounded-lg border px-2 text-right text-sm font-semibold text-[#403C36] disabled:opacity-50 md:mt-0 md:w-24 ${inputError ? "border-[#A35F37] bg-[#FFF7F0]" : draft !== undefined ? "border-[#A9C2AD] bg-[#F2F7F2]" : "border-[#E6E1DB] bg-[#FCFBF9]"}`}
+        />
+        {inputError ? <small className="mt-1 block text-[11px] text-[#A35F37]">{inputError}</small> :
+          !line.productId && !campaignArchived ? <small className="mt-1 block text-[11px] font-normal">首次入庫會建立正式商品</small> : null}
+      </label>
+    );
+  };
+  const openProcurementProduct = (productId: string) => {
+    if (receiptWrite.current.inProgress) return;
+    if (pendingReceiptCount && !window.confirm("還有未儲存的到貨數量。要捨棄修改並開啟商品頁嗎？")) return;
+    openProduct(productId, campaignId);
+  };
   const claimKeyword = claimSearch.trim().toLocaleLowerCase("zh-TW");
   const visibleClaims = claims.filter((claim) => {
     if (claim.status === "已轉訂單") return false;
@@ -1850,7 +1861,7 @@ function CampaignDetailPage({
           </div>
         </div>
       </section>}
-      {showLiveProducts && <div id="campaign-products"><LiveSaleProductPanel campaignId={campaignId} archived={campaignArchived} products={liveProducts} sourceSpreadsheetUrl={campaign.source_spreadsheet_url ?? ""} onChanged={load} /></div>}
+      {showLiveProducts && <div id="campaign-products"><LiveSaleProductPanel campaignId={campaignId} archived={campaignArchived} products={liveProducts} sourceSpreadsheetUrl={campaign.source_spreadsheet_url ?? ""} onChanged={async () => { await load(); }} /></div>}
       <section className="mb-5 overflow-hidden rounded-2xl border border-[#E9E5DF] bg-white">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F0EDE8] p-5">
           <div>
@@ -2115,86 +2126,41 @@ function CampaignDetailPage({
             >
               {shortageProcurementCount ? `只看缺貨（${shortageProcurementCount}）` : "只看缺貨"}
             </button>
-            <span className="hidden w-px self-stretch bg-[#E8E3DC] sm:block" aria-hidden="true" />
-            <button
-              type="button"
-              disabled={campaignArchived || savingReceiptBatch}
-              onClick={() => {
-                setBatchReceiptMode((current) => !current);
-                setSelectedReceiptProductIds([]);
-                setError("");
-              }}
-              className={batchReceiptMode ? button : secondary}
-            >
-              {batchReceiptMode ? "取消批量調整" : "批量調整到貨"}
-            </button>
-            {batchReceiptMode && <button type="button" disabled={!selectedReceiptProductIds.length || savingReceiptBatch} onClick={() => void saveReceivedBatch()} className={button}>{savingReceiptBatch ? "儲存中…" : `儲存已選 ${selectedReceiptProductIds.length} 項`}</button>}
           </div>
-          {batchReceiptMode && <p className="mt-3 text-xs leading-5 text-[#6F6960]">勾選已下單商品，填妥各自的到貨累計後，按「儲存已選」。未下單商品首次入庫仍需逐項處理。</p>}
+          {!campaignArchived && <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <button type="button" disabled={!pendingReceiptCount || savingReceiptBatch} onClick={() => void saveReceivedBatch()} className={button}>
+              {savingReceiptBatch ? "更新中…" : pendingReceiptCount ? `批量更新到貨（${pendingReceiptCount} 項）` : "批量更新到貨"}
+            </button>
+            {pendingReceiptCount > 0 && <button type="button" disabled={savingReceiptBatch} onClick={() => { setReceivedDrafts({}); setReceivedErrors({}); setReceiptFeedback(null); }} className={secondary}>取消修改</button>}
+            <p className="text-xs leading-5 text-[#6F6960]">修改數量後不會自動儲存；批量更新會包含所有已修改的商品，即使被篩選隱藏。</p>
+          </div>}
+          {receiptFeedback && <p role={receiptFeedback.type === "error" ? "alert" : "status"} className={`mt-3 text-sm font-semibold ${receiptFeedback.type === "error" ? "text-[#A35F37]" : "text-[#45634C]"}`}>{receiptFeedback.message}</p>}
         </div>
         <div className="divide-y divide-[#F0EDE8] md:hidden">
           {visibleProcurement.length ? visibleProcurement.map((line) => (
             <div
-              key={line.productId ?? `${line.productName}-${line.specification}`}
-              className={`grid min-w-0 items-start gap-3 px-3 py-3 ${batchReceiptMode && line.productId ? "grid-cols-[24px_minmax(0,1fr)_92px]" : "grid-cols-[minmax(0,1fr)_92px]"}`}
+              key={procurementRowKey(line)}
+              className="grid min-w-0 grid-cols-[minmax(0,1fr)_92px] items-start gap-3 px-3 py-3"
             >
-              {batchReceiptMode && line.productId && <label className="mt-1 flex h-6 items-center justify-center"><input type="checkbox" checked={selectedReceiptProductIds.includes(line.productId)} onChange={() => toggleReceiptProduct(line.productId!)} aria-label={`選取 ${line.productName}`} className="h-4 w-4 rounded border-[#CFC8BF] text-[#477154] focus:ring-[#B7CDBB]" /></label>}
-              {line.productId ? (
-                <button
-                  type="button"
-                  onClick={() => openProduct(line.productId!)}
-                  className="min-w-0 rounded-lg text-left hover:bg-[#FCFBF9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B7CDBB]"
-                >
-                  <b className="block truncate text-sm">{line.productName}</b>
-                  <small className="block truncate text-xs text-[#8D877E]">{[line.category, line.specification].filter(Boolean).join(" · ") || "待確認商品"}</small>
-                  <small className="mt-1 block text-xs text-[#817B72]">{line.orderStatus} · {line.orderStatus === "已下單" ? `需求 ${line.demandQuantity} · ` : ""}可售 {line.availableQuantity ?? "—"} · {line.purchaseQuantity === null ? "待核對" : line.purchaseQuantity ? `需採 ${line.purchaseQuantity}` : "供應足夠"}</small>
-                </button>
-              ) : <span className="min-w-0"><b className="block truncate text-sm">{line.productName}</b><small className="block truncate text-xs text-[#8D877E]">{[line.category, line.specification].filter(Boolean).join(" · ") || "待確認商品"}</small><small className="mt-1 block text-xs text-[#817B72]">{line.orderStatus} · {line.orderStatus === "已下單" ? `需求 ${line.demandQuantity} · ` : ""}{line.productId ? `可售 ${line.availableQuantity ?? "—"}` : "尚未建立正式庫存"}</small></span>}
-              {line.productId || line.liveSaleProductId ? (
-                <label className="text-right text-[11px] font-semibold text-[#6F6960]">到貨累計
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    aria-label={`${line.productName} 累計到貨數量`}
-                    disabled={campaignArchived || savingReceiptBatch || receivingProductId === (line.productId ?? line.liveSaleProductId)}
-                    value={receivedDrafts[line.productId ?? line.liveSaleProductId!] ?? String(line.receivedQuantity ?? 0)}
-                    onChange={(event) => {
-                      const receiptKey = line.productId ?? line.liveSaleProductId!;
-                      setReceivedDrafts((current) => ({ ...current, [receiptKey]: event.target.value }));
-                      setReceivedErrors((current) => ({ ...current, [receiptKey]: "" }));
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        if (!batchReceiptMode || !line.productId) void saveReceivedQuantity(line, event.currentTarget.value);
-                      }
-                    }}
-                    onBlur={(event) => {
-                      if (batchReceiptMode && line.productId) return;
-                      // 點擊同一欄位中的更新按鈕時，改由按鈕讀取最新輸入值送出，避免重複請求。
-                      const nextTarget = event.relatedTarget as Node | null;
-                      if (nextTarget && event.currentTarget.parentElement?.contains(nextTarget)) return;
-                      void saveReceivedQuantity(line, event.currentTarget.value);
-                    }}
-                    className="mt-1 h-10 w-full rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-right text-sm font-semibold text-[#403C36] disabled:opacity-50"
-                  />
-                  {!batchReceiptMode && <button
+              <div className="min-w-0">
+                {line.productId ? (
+                  <button
                     type="button"
-                    disabled={campaignArchived || receivingProductId === (line.productId ?? line.liveSaleProductId)}
-                    onClick={(event) => {
-                      const input = event.currentTarget.parentElement?.querySelector<HTMLInputElement>('input[type="number"]');
-                      void saveReceivedQuantity(line, input?.value ?? String(line.receivedQuantity ?? 0));
-                    }}
-                    className="mt-1 inline-flex h-7 w-full items-center justify-center rounded-md border border-[#D7E2D8] bg-[#F2F7F2] px-2 text-[11px] font-semibold text-[#477154] disabled:opacity-50"
+                    onClick={() => openProcurementProduct(line.productId!)}
+                    className="block w-full min-w-0 break-words rounded-lg text-left text-sm font-bold hover:bg-[#FCFBF9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B7CDBB]"
                   >
-                    {receivingProductId === (line.productId ?? line.liveSaleProductId) ? "更新中…" : line.productId ? "更新到貨" : "入庫並更新"}
-                  </button>}
-                  <small className="mt-1 block text-left text-[10px] font-normal leading-4 text-[#817B72]">{batchReceiptMode && line.productId ? "勾選後按上方「儲存已選」批量更新。" : "輸入累計數量後離開欄位會自動更新庫存"}</small>
-                  {!line.productId && <small className="mt-1 block text-left text-[10px] font-normal leading-4 text-[#817B72]">首次入庫會建立正式商品</small>}
-                  {receivedErrors[line.productId ?? line.liveSaleProductId!] && <small className="mt-1 block text-left text-[11px] font-normal leading-4 text-[#A35F37]">{receivedErrors[line.productId ?? line.liveSaleProductId!]}</small>}
-                </label>
-              ) : <span className="text-right text-xs text-[#8D877E]">請先核對商品</span>}
+                    {line.productName}
+                  </button>
+                ) : <b className="block break-words text-sm">{line.productName}</b>}
+                <small className="block break-words text-xs text-[#8D877E]">{[line.category, line.specification].filter(Boolean).join(" · ") || "待確認商品"}</small>
+                <small className="mt-1 block text-xs text-[#817B72]">
+                  {line.orderStatus} · {line.orderStatus === "已下單" ? `需求 ${line.demandQuantity} · ` : ""}{line.productId
+                    ? `可售 ${line.availableQuantity ?? "—"} · ${line.purchaseQuantity === null ? "待核對" : line.purchaseQuantity ? `需採 ${line.purchaseQuantity}` : "供應足夠"}`
+                    : "尚未建立正式庫存"}
+                </small>
+                <ProcurementBuyers buyers={line.buyers} />
+              </div>
+              <div className="text-right">{renderReceiptInput(line)}</div>
             </div>
           )) : <p className="p-8 text-center text-sm text-[#8D877E]">{procurement.length ? "沒有符合搜尋條件的商品。" : "建立喊單後，這裡會依商品規格自動統整採購數量。"}</p>}
         </div>
@@ -2202,7 +2168,6 @@ function CampaignDetailPage({
           <table className="w-full min-w-[1080px] text-left text-sm">
             <thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]">
               <tr>
-                {batchReceiptMode && <th className="w-12 px-2 py-3 text-center">選取</th>}
                 <th className="px-5 py-3">商品／規格</th>
                 <th className="px-3 py-3">喊單需求</th>
                 <th className="px-3 py-3">到貨累計</th>
@@ -2217,21 +2182,17 @@ function CampaignDetailPage({
               {visibleProcurement.length ? (
                 visibleProcurement.map((line) => (
                   <tr
-                    key={
-                      line.productId ??
-                      `${line.productName}-${line.specification}`
-                    }
-                    onClick={() => line.productId && openProduct(line.productId)}
+                    key={procurementRowKey(line)}
+                    onClick={() => line.productId && openProcurementProduct(line.productId)}
                     onKeyDown={(event) => {
-                      if (line.productId && (event.key === "Enter" || event.key === " ")) {
+                      if (event.currentTarget === event.target && line.productId && (event.key === "Enter" || event.key === " ")) {
                         event.preventDefault();
-                        openProduct(line.productId);
+                        openProcurementProduct(line.productId);
                       }
                     }}
                     tabIndex={line.productId ? 0 : undefined}
                     className={line.productId ? "cursor-pointer hover:bg-[#FCFBF9] focus:outline-none focus-visible:bg-[#F3F7F3]" : undefined}
                   >
-                    {batchReceiptMode && <td className="px-2 py-4 text-center" onClick={(event) => event.stopPropagation()}>{line.productId ? <input type="checkbox" checked={selectedReceiptProductIds.includes(line.productId)} onChange={() => toggleReceiptProduct(line.productId!)} aria-label={`選取 ${line.productName}`} className="h-4 w-4 rounded border-[#CFC8BF] text-[#477154] focus:ring-[#B7CDBB]" /> : <span className="text-xs text-[#A09A90]">—</span>}</td>}
                     <td className="px-5 py-4">
                       <b>{line.productName}</b>
                       <small className="mt-1 block text-xs text-[#8D877E]">
@@ -2239,30 +2200,12 @@ function CampaignDetailPage({
                           .filter(Boolean)
                           .join(" · ")}
                       </small>
+                      <ProcurementBuyers buyers={line.buyers} />
                     </td>
                     <td className="px-3 py-4 font-semibold">
                       {line.demandQuantity}
                     </td>
-                    <td className="px-3 py-4">
-                      {line.productId || line.liveSaleProductId ? (
-                        <input
-                          type="number"
-                          min="0"
-                          inputMode="numeric"
-                          aria-label={`${line.productName} 累計到貨數量`}
-                          onClick={(event) => event.stopPropagation()}
-                          disabled={campaignArchived || savingReceiptBatch || receivingProductId === (line.productId ?? line.liveSaleProductId)}
-                          value={receivedDrafts[line.productId ?? line.liveSaleProductId!] ?? String(line.receivedQuantity ?? 0)}
-                          onChange={(event) => {
-                            const receiptKey = line.productId ?? line.liveSaleProductId!;
-                            setReceivedDrafts((current) => ({ ...current, [receiptKey]: event.target.value }));
-                          }}
-                          onBlur={(event) => { if (!batchReceiptMode || !line.productId) void saveReceivedQuantity(line, event.target.value); }}
-                          onKeyDown={(event) => { if (event.key === "Enter" && (!batchReceiptMode || !line.productId)) event.currentTarget.blur(); }}
-                          className="h-10 w-24 rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-right font-semibold disabled:opacity-50"
-                        />
-                      ) : <span className="text-[#8D877E]">請先核對</span>}
-                    </td>
+                    <td className="px-3 py-4">{renderReceiptInput(line)}</td>
                     <td className="px-3 py-4">
                       {line.availableQuantity === null
                         ? line.orderStatus === "未下單" ? "尚未入庫" : "待核對商品"
@@ -2306,7 +2249,7 @@ function CampaignDetailPage({
                 ))
               ) : (
                 <tr>
-                  <td colSpan={batchReceiptMode ? 9 : 8} className="p-10 text-center text-[#8D877E]">
+                  <td colSpan={8} className="p-10 text-center text-[#8D877E]">
                     {procurement.length ? "沒有符合搜尋條件的商品。" : "建立喊單後，這裡會依商品規格自動統整採購數量。"}
                   </td>
                 </tr>
@@ -2323,12 +2266,14 @@ export function LiveSalePage({
   catalog,
   openOrder,
   openProduct,
+  onInventoryChanged,
   back,
   initialCampaignId = "",
 }: {
   catalog: Product[];
   openOrder: (id: string) => void;
-  openProduct: (id: string) => void;
+  openProduct: (id: string, campaignId: string) => void;
+  onInventoryChanged: () => Promise<void>;
   back: () => void;
   initialCampaignId?: string;
 }) {
@@ -2409,6 +2354,7 @@ export function LiveSalePage({
         catalog={catalog}
         openOrder={openOrder}
         openProduct={openProduct}
+        onInventoryChanged={onInventoryChanged}
         back={() => {
           setSelected("");
           void load();
