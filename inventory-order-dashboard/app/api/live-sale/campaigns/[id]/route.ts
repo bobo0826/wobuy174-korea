@@ -155,6 +155,7 @@ function buildCampaignDetail(
     }
     return {
       ...line,
+      productName: text(product?.name) || line.productName,
       receivedQuantity: line.productId
         ? receivedByProductId.get(line.productId) ?? 0
         : null,
@@ -206,7 +207,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       ...(liveSaleProducts ?? []).map((item) => item.promoted_product_id),
     ].filter((item): item is string => typeof item === "string" && uuidPattern.test(item)))];
     const { data: products, error: productError } = productIds.length
-      ? await supabase.from("products").select("id, available_stock").in("id", productIds)
+      ? await supabase.from("products").select("id, name, available_stock").in("id", productIds)
       : { data: [], error: null };
     if (productError) throw productError;
     const { data: allocations, error: allocationError } = productIds.length
