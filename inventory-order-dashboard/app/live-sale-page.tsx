@@ -13,9 +13,7 @@ type Product = {
   cost: number;
   retailPrice: number;
 };
-type LiveSaleProduct = {
-  id: string;
-  campaign_id: string;
+type LiveSaleProductDisplay = {
   name: string;
   country: string;
   category: string;
@@ -24,8 +22,13 @@ type LiveSaleProduct = {
   local_price: number;
   cost: number;
   retail_price: number;
+};
+type LiveSaleProduct = LiveSaleProductDisplay & {
+  id: string;
+  campaign_id: string;
   note: string;
   promoted_product_id: string | null;
+  current_product?: LiveSaleProductDisplay | null;
 };
 type Customer = {
   id: string;
@@ -1072,13 +1075,20 @@ function LiveSaleProductPanel({
   const [syncNotice, setSyncNotice] = useState("");
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
-  const categories = useMemo(
-    () => [...new Set(products.map((product) => product.category.trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right, "zh-Hant")),
+  // 只同步畫面上顯示的資訊，不變更檔期暫存或喊單使用的資料。
+  const displayProducts = useMemo(
+    () => products.map((product) => product.current_product
+      ? { ...product, ...product.current_product }
+      : product),
     [products],
+  );
+  const categories = useMemo(
+    () => [...new Set(displayProducts.map((product) => product.category.trim()).filter(Boolean))].sort((left, right) => left.localeCompare(right, "zh-Hant")),
+    [displayProducts],
   );
   const visibleProducts = useMemo(() => {
     const keyword = search.trim().toLocaleLowerCase();
-    return products.filter((product) => {
+    return displayProducts.filter((product) => {
       const matchesCategory = !categoryFilter || product.category === categoryFilter;
       const matchesKeyword = !keyword || [product.name, product.country, product.category, product.subcategory, product.specification]
         .join(" ")
@@ -1086,7 +1096,7 @@ function LiveSaleProductPanel({
         .includes(keyword);
       return matchesCategory && matchesKeyword;
     });
-  }, [categoryFilter, products, search]);
+  }, [categoryFilter, displayProducts, search]);
   const currencySymbol = localCurrency[form.country] ?? "$";
   const update = (key: keyof ReturnType<typeof blankLiveProduct>, value: string) =>
     setForm((current) => ({ ...current, [key]: value }));

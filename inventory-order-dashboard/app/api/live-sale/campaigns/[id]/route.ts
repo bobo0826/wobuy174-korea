@@ -39,6 +39,7 @@ function buildCampaignDetail(
     itemsByClaim.set(item.claim_id as string, claimItems);
   }
   const productById = new Map(products.map((product) => [product.id as string, product]));
+  const liveProductById = new Map(liveSaleProducts.map((product) => [product.id as string, product]));
   const receivedByProductId = new Map(
     allocations.map((allocation) => [
       allocation.product_id as string,
@@ -138,6 +139,7 @@ function buildCampaignDetail(
 
   const procurement = [...procurementLines.values()].map(({ sourceClaims, ...line }) => {
     const product = line.productId ? productById.get(line.productId) : undefined;
+    const displayProduct = product ?? (line.liveSaleProductId ? liveProductById.get(line.liveSaleProductId) : undefined);
     const availableQuantity = product && product.available_stock !== null && product.available_stock !== undefined ? Number(product.available_stock) : null;
     let remaining = availableQuantity ?? 0;
     const affectedCustomers: Array<{ claimId: string; claimNumber: string; customerName: string; quantity: number }> = [];
@@ -155,7 +157,9 @@ function buildCampaignDetail(
     }
     return {
       ...line,
-      productName: text(product?.name) || line.productName,
+      productName: text(displayProduct?.name) || line.productName,
+      category: displayProduct ? text(displayProduct.category) : line.category,
+      specification: displayProduct ? text(displayProduct.specification) : line.specification,
       receivedQuantity: line.productId
         ? receivedByProductId.get(line.productId) ?? 0
         : null,
@@ -207,7 +211,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       ...(liveSaleProducts ?? []).map((item) => item.promoted_product_id),
     ].filter((item): item is string => typeof item === "string" && uuidPattern.test(item)))];
     const { data: products, error: productError } = productIds.length
-      ? await supabase.from("products").select("id, name, available_stock").in("id", productIds)
+      ? await supabase.from("products").select("id, name, category, specification, available_stock").in("id", productIds)
       : { data: [], error: null };
     if (productError) throw productError;
     const { data: allocations, error: allocationError } = productIds.length

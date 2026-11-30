@@ -50,7 +50,7 @@ export async function GET(request: NextRequest, { params }: Context) {
     if (!uuidPattern.test(id)) return NextResponse.json({ message: "連線檔期資料不正確。" }, { status: 400 });
     const { data, error } = await getSupabaseAdmin()
       .from("live_sale_products")
-      .select("id, campaign_id, name, country, category, subcategory, specification, local_price, cost, retail_price, note, promoted_product_id, promoted_at, created_at, updated_at")
+      .select("id, campaign_id, name, country, category, subcategory, specification, local_price, cost, retail_price, note, promoted_product_id, promoted_at, created_at, updated_at, current_product:products!live_sale_products_promoted_product_id_fkey(name, country, category, subcategory, specification, local_price, cost, retail_price)")
       .eq("campaign_id", id)
       .order("created_at", { ascending: false });
     if (error) throw error;
