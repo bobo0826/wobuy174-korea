@@ -228,19 +228,31 @@ function Metric({
 function ProductSearch({
   products,
   liveProducts,
+  lines,
   onAdd,
   onAddLive,
 }: {
   products: Product[];
   liveProducts: LiveSaleProduct[];
+  lines: Line[];
   onAdd: (product: Product) => void;
   onAddLive: (product: LiveSaleProduct) => void;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const selected = useMemo(() => {
+    const productIds = new Set(lines.map((line) => line.productId).filter(Boolean));
+    const liveProductIds = new Set(lines.map((line) => line.liveSaleProductId).filter(Boolean));
+    // 暫存品和其對應的正式品是同一商品，避免從另一個來源再次加入。
+    for (const item of liveProducts) {
+      if (item.promoted_product_id && liveProductIds.has(item.id)) productIds.add(item.promoted_product_id);
+    }
+    return { productIds, liveProductIds };
+  }, [lines, liveProducts]);
   const matches = useMemo(() => {
     const word = query.trim().toLocaleLowerCase("zh-TW");
     return products.filter((item) =>
+      !selected.productIds.has(String(item.id)) &&
       [
         item.sku,
         item.name,
@@ -253,16 +265,18 @@ function ProductSearch({
         .toLocaleLowerCase("zh-TW")
         .includes(word),
     );
-  }, [products, query]);
+  }, [products, query, selected]);
   const liveMatches = useMemo(() => {
     const word = query.trim().toLocaleLowerCase("zh-TW");
     return liveProducts.filter((item) =>
+      !selected.liveProductIds.has(item.id) &&
+      !(item.promoted_product_id && selected.productIds.has(item.promoted_product_id)) &&
       [item.name, item.country, item.category, item.subcategory, item.specification]
         .join(" ")
         .toLocaleLowerCase("zh-TW")
         .includes(word),
     );
-  }, [liveProducts, query]);
+  }, [liveProducts, query, selected]);
 
   return (
     <div className="relative">
@@ -1008,7 +1022,7 @@ function ClaimEditor({
         </div>
         {!locked && (
           <div className="border-t border-[#F0EDE8] p-5">
-            <ProductSearch products={catalog} liveProducts={liveProducts} onAdd={add} onAddLive={addLiveProduct} />
+            <ProductSearch products={catalog} liveProducts={liveProducts} lines={lines} onAdd={add} onAddLive={addLiveProduct} />
           </div>
         )}
         <div className="flex flex-wrap justify-between gap-3 border-t border-[#F0EDE8] px-5 py-4 text-sm">
