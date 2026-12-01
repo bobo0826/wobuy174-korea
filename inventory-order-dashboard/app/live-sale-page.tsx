@@ -175,6 +175,7 @@ const localCurrency: Record<string, string> = {
 const day = (value: string | null) =>
   value ? value.replaceAll("-", "/") : "—";
 const lineKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const claimItemCollator = new Intl.Collator("zh-TW", { numeric: true, sensitivity: "base" });
 const button =
   "inline-flex h-10 items-center justify-center rounded-xl bg-[#292824] px-3 text-sm font-semibold text-white disabled:opacity-45";
 const secondary =
@@ -361,6 +362,7 @@ function ClaimEditor({
   campaignArchived,
   catalog,
   liveProducts,
+  procurement,
   customers,
   initial,
   inbox,
@@ -374,6 +376,7 @@ function ClaimEditor({
   campaignArchived: boolean;
   catalog: Product[];
   liveProducts: LiveSaleProduct[];
+  procurement: Procurement[];
   customers: Customer[];
   initial?: Claim;
   inbox?: Inbox | null;
@@ -431,6 +434,24 @@ function ClaimEditor({
     () => new Map(liveProducts.map((item) => [item.id, item])),
     [liveProducts],
   );
+  const procurementByProductId = useMemo(
+    () => new Map(procurement.map((item) => [item.productId, item])),
+    [procurement],
+  );
+  const sortedLines = useMemo(() => lines.map((line) => {
+    const product = catalogById.get(line.productId);
+    const liveProduct = liveProductById.get(line.liveSaleProductId);
+    const formalId = line.productId || liveProduct?.promoted_product_id;
+    const synced = formalId ? procurementByProductId.get(formalId) : undefined;
+    const current = product ?? liveProduct?.current_product ?? liveProduct;
+    // 只更新顯示和排序；保留喊單原有的品項資料、成交價格與儲存順序。
+    const displayName = synced?.productName || current?.name || line.productName || "待核對商品";
+    const displaySpec = synced?.specification ?? current?.specification ?? line.specification;
+    return { line, product, liveProduct, displayName, displaySpec };
+  }).sort((left, right) =>
+    claimItemCollator.compare(left.displayName, right.displayName) ||
+    claimItemCollator.compare(left.displaySpec, right.displaySpec),
+  ), [lines, catalogById, liveProductById, procurementByProductId]);
   const locked = campaignArchived || initial?.status === "已轉訂單";
   const foundCustomers = useMemo(() => {
     const word = customerName.trim().toLocaleLowerCase("zh-TW");
@@ -863,6 +884,7 @@ function ClaimEditor({
             ITEMS
           </p>
           <h2 className="mt-1 text-lg font-semibold">加入商品</h2>
+          <p className="mt-1 text-xs text-[#8D877E]">已加入的商品依名稱排序。</p>
         </div>
         <div className="divide-y divide-[#F0EDE8] md:hidden">
           {lines.length ? (
@@ -870,24 +892,22 @@ function ClaimEditor({
               <div className="border-b border-[#F0EDE8] bg-[#FBFAF8] px-3 py-2 text-[10px] font-bold tracking-wide text-[#928C83]">
                 商品名稱、規格與本次喊單金額
               </div>
-              {lines.map((line) => {
-              const product = catalogById.get(line.productId);
-              const liveProduct = liveProductById.get(line.liveSaleProductId);
+              {sortedLines.map(({ line, product, liveProduct, displayName, displaySpec }) => {
               const unitCost = product?.cost ?? liveProduct?.cost;
               const lineCost = unitCost === undefined ? null : unitCost * line.quantity;
               const profit = unitCost === undefined ? null : (line.unitPrice - unitCost) * line.quantity;
               return (
                 <div key={line.key} className="min-w-0 px-3 py-3.5">
                   <div className="min-w-0">
-                    <b className="block break-words text-sm leading-5 text-[#403C36]">{line.productName || "待核對商品"}</b>
-                    <small className="mt-1 block break-words text-xs text-[#938D84]">規格：{line.specification || "未填規格"}</small>
+                    <b className="block break-words text-sm leading-5 text-[#403C36]">{displayName}</b>
+                    <small className="mt-1 block break-words text-xs text-[#938D84]">規格：{displaySpec || "未填規格"}</small>
                   </div>
                   <div className="mt-3 grid grid-cols-4 gap-1.5">
                     <label className="min-w-0 text-center text-[10px] font-semibold text-[#928C83]">數量
-                      <input aria-label={`${line.productName} 數量`} disabled={locked} type="number" min="0" value={line.quantity} onChange={(event) => { const quantity = Math.max(0, Number(event.target.value) || 0); setLines((current) => quantity === 0 ? current.filter((item) => item.key !== line.key) : current.map((item) => item.key === line.key ? { ...item, quantity } : item)); }} className="mt-1 h-10 w-full min-w-0 rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-1 text-center text-sm text-[#403C36]" />
+                      <input aria-label={`${displayName} 數量`} disabled={locked} type="number" min="0" value={line.quantity} onChange={(event) => { const quantity = Math.max(0, Number(event.target.value) || 0); setLines((current) => quantity === 0 ? current.filter((item) => item.key !== line.key) : current.map((item) => item.key === line.key ? { ...item, quantity } : item)); }} className="mt-1 h-10 w-full min-w-0 rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-1 text-center text-sm text-[#403C36]" />
                     </label>
                     <label className="min-w-0 text-center text-[10px] font-semibold text-[#928C83]">售價
-                      <input aria-label={`${line.productName} 單價`} disabled={locked} type="number" min="0" value={line.unitPrice} onChange={(event) => setLines((current) => current.map((item) => item.key === line.key ? { ...item, unitPrice: Math.max(0, Number(event.target.value) || 0) } : item))} className="mt-1 h-10 w-full min-w-0 rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-1 text-center text-sm text-[#403C36]" />
+                      <input aria-label={`${displayName} 單價`} disabled={locked} type="number" min="0" value={line.unitPrice} onChange={(event) => setLines((current) => current.map((item) => item.key === line.key ? { ...item, unitPrice: Math.max(0, Number(event.target.value) || 0) } : item))} className="mt-1 h-10 w-full min-w-0 rounded-lg border border-[#E6E1DB] bg-[#FCFBF9] px-1 text-center text-sm text-[#403C36]" />
                     </label>
                     <span className="min-w-0 text-center text-[10px] font-semibold text-[#928C83]">成本
                       <b className="mt-1 flex h-10 items-center justify-center truncate text-[11px] font-medium text-[#817B72]">{lineCost === null ? "—" : money(lineCost)}</b>
@@ -919,9 +939,7 @@ function ClaimEditor({
             </thead>
             <tbody className="divide-y divide-[#F0EDE8]">
               {lines.length ? (
-                lines.map((line) => {
-                  const product = catalogById.get(line.productId);
-                  const liveProduct = liveProductById.get(line.liveSaleProductId);
+                sortedLines.map(({ line, product, liveProduct, displayName, displaySpec }) => {
                   const unitCost = product?.cost ?? liveProduct?.cost;
                   const profit = unitCost === undefined
                     ? null
@@ -935,9 +953,9 @@ function ClaimEditor({
                         {line.category || "—"}
                       </td>
                       <td className="px-3 py-4">
-                        <b>{line.productName || "待核對商品"}</b>
+                        <b>{displayName}</b>
                         <small className="mt-1 block text-xs text-[#938D84]">
-                          {line.specification || "未填規格"}
+                          {displaySpec || "未填規格"}
                         </small>
                       </td>
                       <td className="px-3 py-4">
@@ -1639,6 +1657,7 @@ function CampaignDetailPage({
         campaignArchived={detail.campaign.status === "已封存"}
         catalog={catalog}
         liveProducts={liveProducts}
+        procurement={detail.procurement}
         customers={customers}
         initial={editor.claim}
         inbox={editor.inbox}
