@@ -224,7 +224,7 @@ export async function GET(request: NextRequest, { params }: Context) {
     if (allocationError) throw allocationError;
     const convertedOrderIds = [...new Set((claims ?? []).map((claim) => claim.converted_order_id).filter((orderId): orderId is string => typeof orderId === "string" && uuidPattern.test(orderId)))];
     const { data: convertedOrders, error: convertedOrderError } = convertedOrderIds.length
-      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, total").in("id", convertedOrderIds)
+      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, total, order_items(product_id, quantity)").in("id", convertedOrderIds)
       : { data: [], error: null };
     if (convertedOrderError) throw convertedOrderError;
     return withRefreshedSession(NextResponse.json(buildCampaignDetail(campaign, claims ?? [], items ?? [], products ?? [], allocations ?? [], convertedOrders ?? [], liveSaleProducts ?? [])), auth.context);

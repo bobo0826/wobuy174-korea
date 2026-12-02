@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { allocateLiveSaleStock, type ItemShortage } from "@/lib/live-sale-availability";
 
 type Product = {
   id: string | number;
@@ -12,6 +13,7 @@ type Product = {
   specification: string;
   cost: number;
   retailPrice: number;
+  available: number;
 };
 type LiveSaleProductDisplay = {
   name: string;
@@ -59,6 +61,7 @@ type ConvertedOrder = {
   reconciliation_status: string;
   delivery_method: string;
   total: number;
+  order_items?: Array<{ product_id: string | null; quantity: number }>;
 };
 type Claim = {
   id: string;
@@ -196,12 +199,24 @@ const claimStatusLabel: Record<ClaimStatus, string> = {
   已取消: "已取消",
 };
 
-function Pill({ status }: { status: ClaimStatus }) {
+function Pill({ status, canClose = false }: { status: ClaimStatus; canClose?: boolean }) {
+  const ready = status === "待結帳" && canClose;
   return (
     <span
-      className={`inline-flex min-h-6 items-center justify-center rounded-full px-2.5 py-1 text-center text-[11px] font-semibold leading-none ${tone[status]}`}
+      className={`inline-flex min-h-6 items-center justify-center rounded-full px-2.5 py-1 text-center text-[11px] font-semibold leading-none ${ready ? tone["已結帳"] : tone[status]}`}
     >
-      {claimStatusLabel[status]}
+      {ready ? "可結單" : claimStatusLabel[status]}
+    </span>
+  );
+}
+
+function ClaimStockBadge({ shortage }: { shortage: ItemShortage }) {
+  const color = shortage === null ? "border-[#E5E1DB] bg-[#F5F3EE] text-[#655D52]"
+    : shortage > 0 ? "border-[#F0D6C2] bg-[#FFF1E8] text-[#98502C]"
+    : "border-[#D6E6D8] bg-[#EAF4EC] text-[#386247]";
+  return (
+    <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-2 py-1 text-[11px] font-semibold leading-none ${color}`}>
+      {shortage === null ? "待核對" : shortage > 0 ? `缺貨 ${shortage} 件` : "有貨"}
     </span>
   );
 }
@@ -363,6 +378,8 @@ function ClaimEditor({
   catalog,
   liveProducts,
   procurement,
+  claims,
+  stockByProduct,
   customers,
   initial,
   inbox,
@@ -377,6 +394,8 @@ function ClaimEditor({
   catalog: Product[];
   liveProducts: LiveSaleProduct[];
   procurement: Procurement[];
+  claims: Claim[];
+  stockByProduct: ReadonlyMap<string, number>;
   customers: Customer[];
   initial?: Claim;
   inbox?: Inbox | null;
@@ -453,6 +472,15 @@ function ClaimEditor({
     claimItemCollator.compare(left.displaySpec, right.displaySpec),
   ), [lines, catalogById, liveProductById, procurementByProductId]);
   const locked = campaignArchived || initial?.status === "已轉訂單";
+  const showStock = initial?.status !== "已取消" && initial?.status !== "已轉訂單";
+  const draftStock = useMemo(() => showStock ? allocateLiveSaleStock(stockByProduct, claims, {
+    claimId: initial?.id,
+    items: lines.map((line) => ({
+      key: line.key,
+      productId: line.productId || liveProductById.get(line.liveSaleProductId)?.promoted_product_id || "",
+      quantity: line.quantity,
+    })),
+  }).draftItems : null, [showStock, stockByProduct, claims, initial?.id, lines, liveProductById]);
   const foundCustomers = useMemo(() => {
     const word = customerName.trim().toLocaleLowerCase("zh-TW");
     return !word || customerId
@@ -884,7 +912,9 @@ function ClaimEditor({
             ITEMS
           </p>
           <h2 className="mt-1 text-lg font-semibold">加入商品</h2>
-          <p className="mt-1 text-xs text-[#8D877E]">已加入的商品依名稱排序。</p>
+          <p className="mt-1 text-xs text-[#8D877E]">
+            已加入的商品依名稱排序。{showStock ? "庫存標示依本檔期喊單先後及可售數量估算，不會扣庫存。" : ""}
+          </p>
         </div>
         <div className="divide-y divide-[#F0EDE8] md:hidden">
           {lines.length ? (
@@ -898,9 +928,12 @@ function ClaimEditor({
               const profit = unitCost === undefined ? null : (line.unitPrice - unitCost) * line.quantity;
               return (
                 <div key={line.key} className="min-w-0 px-3 py-3.5">
-                  <div className="min-w-0">
-                    <b className="block break-words text-sm leading-5 text-[#403C36]">{displayName}</b>
-                    <small className="mt-1 block break-words text-xs text-[#938D84]">規格：{displaySpec || "未填規格"}</small>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <b className="block break-words text-sm leading-5 text-[#403C36]">{displayName}</b>
+                      <small className="mt-1 block break-words text-xs text-[#938D84]">規格：{displaySpec || "未填規格"}</small>
+                    </div>
+                    {draftStock && <ClaimStockBadge shortage={draftStock.get(line.key) ?? null} />}
                   </div>
                   <div className="mt-3 grid grid-cols-4 gap-1.5">
                     <label className="min-w-0 text-center text-[10px] font-semibold text-[#928C83]">數量
@@ -953,7 +986,10 @@ function ClaimEditor({
                         {line.category || "—"}
                       </td>
                       <td className="px-3 py-4">
-                        <b>{displayName}</b>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <b>{displayName}</b>
+                          {draftStock && <ClaimStockBadge shortage={draftStock.get(line.key) ?? null} />}
+                        </div>
                         <small className="mt-1 block text-xs text-[#938D84]">
                           {displaySpec || "未填規格"}
                         </small>
@@ -1338,6 +1374,24 @@ function CampaignDetailPage({
     () => new Map(liveProducts.map((item) => [item.id, item])),
     [liveProducts],
   );
+  const stockByProduct = useMemo(() => {
+    const stock = new Map(catalog.map((product) => [String(product.id), product.available]));
+    for (const item of detail?.procurement ?? []) {
+      if (!item.productId) continue;
+      if (item.availableQuantity === null) stock.delete(item.productId);
+      else stock.set(item.productId, item.availableQuantity);
+    }
+    return stock;
+  }, [catalog, detail?.procurement]);
+  const readyClaimIds = useMemo(() => {
+    const claims = detail?.claims ?? [];
+    const { claimsById } = allocateLiveSaleStock(stockByProduct, claims);
+    return new Set(claims.filter((claim) => {
+      if (claim.status !== "待結帳" || !claim.items.length) return false;
+      const items = claimsById.get(claim.id);
+      return claim.items.every((item) => item.id && items?.get(item.id) === 0);
+    }).map((claim) => claim.id));
+  }, [detail?.claims, stockByProduct]);
   const orderNetProfit = useMemo(() => {
     let total = 0;
     let hasUnmatchedCost = false;
@@ -1658,6 +1712,8 @@ function CampaignDetailPage({
         catalog={catalog}
         liveProducts={liveProducts}
         procurement={detail.procurement}
+        claims={detail.claims}
+        stockByProduct={stockByProduct}
         customers={customers}
         initial={editor.claim}
         inbox={editor.inbox}
@@ -1976,6 +2032,7 @@ function CampaignDetailPage({
               CLAIMS
             </p>
             <h2 className="mt-1 text-lg font-semibold">未結單</h2>
+            <p className="mt-1 text-xs text-[#8D877E]">「可結單」表示這筆喊單的所有品項數量都足夠。</p>
           </div>
           <div className="flex gap-2">
             <span className={button}>未結單</span>
@@ -2004,7 +2061,7 @@ function CampaignDetailPage({
                   <span className="min-w-0 truncate text-[15px] font-extrabold leading-none text-[#403C36]">{claim.customer_name || "未配對客戶"}{claim.line_name ? <small className="ml-1 text-[11px] font-medium text-[#938D84]">（{claim.line_name}）</small> : null}</span>
                 </span>
                 <b className="justify-self-end whitespace-nowrap text-sm text-[#403C36]">{money(claim.claim_total)}</b>
-                <span className="justify-self-end"><Pill status={claim.status} /></span>
+                <span className="justify-self-end"><Pill status={claim.status} canClose={readyClaimIds.has(claim.id)} /></span>
               </article>
             ))
           ) : (
@@ -2053,7 +2110,7 @@ function CampaignDetailPage({
                         <span>{claim.customer_name || "未配對客戶"}</span>{claim.line_name ? <small className="ml-1 text-xs text-[#938D84]">（{claim.line_name}）</small> : null}
                       </td>
                       <td className="px-3 py-4">
-                        <Pill status={claim.status} />
+                        <Pill status={claim.status} canClose={readyClaimIds.has(claim.id)} />
                       </td>
                       <td className="px-3 py-4 font-semibold">
                         {money(claim.claim_total)}
