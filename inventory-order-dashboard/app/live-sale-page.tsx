@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { allocateLiveSaleStock, type ItemShortage } from "@/lib/live-sale-availability";
+import LiveSaleConfirmationSlip from "./live-sale-confirmation-slip";
 
 type Product = {
   id: string | number;
@@ -179,6 +180,27 @@ const day = (value: string | null) =>
   value ? value.replaceAll("-", "/") : "—";
 const lineKey = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const claimItemCollator = new Intl.Collator("zh-TW", { numeric: true, sensitivity: "base" });
+const compareClaimItemDisplay = (
+  left: { displayName: string; displaySpec: string },
+  right: { displayName: string; displaySpec: string },
+) => claimItemCollator.compare(left.displayName, right.displayName) ||
+  claimItemCollator.compare(left.displaySpec, right.displaySpec);
+const canPreviewClaim = (claim: Claim) =>
+  (claim.status === "待結帳" || claim.status === "待核對") && claim.items.length > 0;
+
+function claimItemDisplay(
+  line: Pick<Line, "productName" | "specification">,
+  product: Product | undefined,
+  liveProduct: LiveSaleProduct | undefined,
+  synced: Procurement | undefined,
+) {
+  const current = product ?? liveProduct?.current_product ?? liveProduct;
+  return {
+    displayName: synced?.productName || current?.name || line.productName || "待核對商品",
+    displaySpec: synced?.specification ?? current?.specification ?? line.specification,
+  };
+}
+
 const button =
   "inline-flex h-10 items-center justify-center rounded-xl bg-[#292824] px-3 text-sm font-semibold text-white disabled:opacity-45";
 const secondary =
@@ -386,6 +408,7 @@ function ClaimEditor({
   onCancel,
   onSaved,
   onAction,
+  onPreview,
   openOrder,
   onCustomerCreated,
 }: {
@@ -402,6 +425,7 @@ function ClaimEditor({
   onCancel: () => void;
   onSaved: () => Promise<void>;
   onAction: (claim: Claim, action: ActionName) => Promise<void>;
+  onPreview: (claim: Claim) => void;
   openOrder: (id: string) => void;
   onCustomerCreated: (customer: Customer) => void;
 }) {
@@ -462,15 +486,9 @@ function ClaimEditor({
     const liveProduct = liveProductById.get(line.liveSaleProductId);
     const formalId = line.productId || liveProduct?.promoted_product_id;
     const synced = formalId ? procurementByProductId.get(formalId) : undefined;
-    const current = product ?? liveProduct?.current_product ?? liveProduct;
     // 只更新顯示和排序；保留喊單原有的品項資料、成交價格與儲存順序。
-    const displayName = synced?.productName || current?.name || line.productName || "待核對商品";
-    const displaySpec = synced?.specification ?? current?.specification ?? line.specification;
-    return { line, product, liveProduct, displayName, displaySpec };
-  }).sort((left, right) =>
-    claimItemCollator.compare(left.displayName, right.displayName) ||
-    claimItemCollator.compare(left.displaySpec, right.displaySpec),
-  ), [lines, catalogById, liveProductById, procurementByProductId]);
+    return { line, product, liveProduct, ...claimItemDisplay(line, product, liveProduct, synced) };
+  }).sort(compareClaimItemDisplay), [lines, catalogById, liveProductById, procurementByProductId]);
   const locked = campaignArchived || initial?.status === "已轉訂單";
   const showStock = initial?.status !== "已取消" && initial?.status !== "已轉訂單";
   const draftStock = useMemo(() => showStock ? allocateLiveSaleStock(stockByProduct, claims, {
@@ -667,6 +685,11 @@ function ClaimEditor({
         {initial && (
           <div className="flex flex-wrap gap-2">
             <Pill status={initial.status} />
+            {canPreviewClaim(initial) && (
+              <button type="button" onClick={() => onPreview(initial)} className={secondary}>
+                顯示出貨單
+              </button>
+            )}
             {!locked && (
               <>
                 {initial.status === "待結帳" && (
@@ -1342,6 +1365,7 @@ function CampaignDetailPage({
     claim?: Claim;
     inbox?: Inbox | null;
   } | null>(null);
+  const [slipClaim, setSlipClaim] = useState<Claim | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncingClaims, setSyncingClaims] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -1704,39 +1728,65 @@ function CampaignDetailPage({
         </p>
       </>
     );
+  const confirmationSlip = slipClaim && (
+    <LiveSaleConfirmationSlip
+      number={slipClaim.claim_number}
+      createdAt={slipClaim.created_at}
+      customer={slipClaim.customer_name || slipClaim.line_name}
+      items={slipClaim.items.map((item, index) => {
+        const product = item.product_id ? catalogById.get(item.product_id) : undefined;
+        const liveProduct = item.live_sale_product_id ? liveProductById.get(item.live_sale_product_id) : undefined;
+        const formalId = item.product_id || liveProduct?.promoted_product_id;
+        const synced = formalId ? detail.procurement.find((row) => row.productId === formalId) : undefined;
+        return {
+          ...claimItemDisplay({ productName: item.product_name, specification: item.specification }, product, liveProduct, synced),
+          key: item.id ?? `${slipClaim.id}-${index}`,
+          unitPrice: item.unit_price,
+          quantity: item.quantity,
+        };
+      }).sort(compareClaimItemDisplay).map(({ displayName, displaySpec, ...item }) => ({
+        ...item, name: displayName, specification: displaySpec,
+      }))}
+      onClose={() => setSlipClaim(null)}
+    />
+  );
   if (editor)
     return (
-      <ClaimEditor
-        campaignId={campaignId}
-        campaignArchived={detail.campaign.status === "已封存"}
-        catalog={catalog}
-        liveProducts={liveProducts}
-        procurement={detail.procurement}
-        claims={detail.claims}
-        stockByProduct={stockByProduct}
-        customers={customers}
-        initial={editor.claim}
-        inbox={editor.inbox}
-        onCancel={() => setEditor(null)}
-        onSaved={async () => {
-          setEditor(null);
-          setNotice(
-            editor.claim
-              ? "喊單已更新；同客戶的未結單已自動合併。"
-              : "已建立／合併喊單。",
-          );
-          await load();
-        }}
-        onAction={action}
-        openOrder={openOrder}
-        onCustomerCreated={(customer) => {
-          setCustomers((current) => [
-            customer,
-            ...current.filter((item) => item.id !== customer.id),
-          ]);
-          setCustomersLoaded(true);
-        }}
-      />
+      <>
+        <ClaimEditor
+          campaignId={campaignId}
+          campaignArchived={detail.campaign.status === "已封存"}
+          catalog={catalog}
+          liveProducts={liveProducts}
+          procurement={detail.procurement}
+          claims={detail.claims}
+          stockByProduct={stockByProduct}
+          customers={customers}
+          initial={editor.claim}
+          inbox={editor.inbox}
+          onCancel={() => setEditor(null)}
+          onSaved={async () => {
+            setEditor(null);
+            setNotice(
+              editor.claim
+                ? "喊單已更新；同客戶的未結單已自動合併。"
+                : "已建立／合併喊單。",
+            );
+            await load();
+          }}
+          onAction={action}
+          onPreview={setSlipClaim}
+          openOrder={openOrder}
+          onCustomerCreated={(customer) => {
+            setCustomers((current) => [
+              customer,
+              ...current.filter((item) => item.id !== customer.id),
+            ]);
+            setCustomersLoaded(true);
+          }}
+        />
+        {confirmationSlip}
+      </>
     );
 
   const { campaign, claims, summary, procurement } = detail;
@@ -1815,6 +1865,7 @@ function CampaignDetailPage({
     });
   return (
     <>
+      {confirmationSlip}
       <div className="mb-7 flex flex-wrap items-end justify-between gap-4">
         <div>
           <button
@@ -2055,13 +2106,29 @@ function CampaignDetailPage({
         <div className="divide-y divide-[#F0EDE8] md:hidden">
           {visibleClaims.length ? (
             visibleClaims.map((claim) => (
-              <article key={claim.id} onClick={() => void openEditor({ claim })} className="grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 px-3 py-2.5 hover:bg-[#FCFBF9]">
-                <span className="flex min-w-0 items-center gap-2">
-                  <b className="shrink-0 whitespace-nowrap text-[15px] tracking-[-.02em] text-[#5E7665]">{claim.claim_number}</b>
-                  <span className="min-w-0 truncate text-[15px] font-extrabold leading-none text-[#403C36]">{claim.customer_name || "未配對客戶"}{claim.line_name ? <small className="ml-1 text-[11px] font-medium text-[#938D84]">（{claim.line_name}）</small> : null}</span>
+              <article key={claim.id} onClick={() => void openEditor({ claim })} className="grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-1.5 px-2.5 py-2.5 hover:bg-[#FCFBF9] min-[480px]:gap-x-2 min-[480px]:px-3">
+                <span className="flex min-w-0 items-center gap-1.5 max-[374px]:flex-col max-[374px]:items-start min-[480px]:gap-2">
+                  <b className="shrink-0 whitespace-nowrap text-[13px] tracking-[-.02em] text-[#5E7665] min-[480px]:text-[15px]">{claim.claim_number}</b>
+                  <span className="min-w-0 max-w-full truncate text-[15px] font-extrabold leading-tight text-[#403C36]">{claim.customer_name || "未配對客戶"}{claim.line_name && claim.line_name !== claim.customer_name ? <small className="ml-1 text-[11px] font-medium text-[#938D84]">（{claim.line_name}）</small> : null}</span>
                 </span>
                 <b className="justify-self-end whitespace-nowrap text-sm text-[#403C36]">{money(claim.claim_total)}</b>
-                <span className="justify-self-end"><Pill status={claim.status} canClose={readyClaimIds.has(claim.id)} /></span>
+                <div className="flex items-center justify-end gap-1.5">
+                  <Pill status={claim.status} canClose={readyClaimIds.has(claim.id)} />
+                  {canPreviewClaim(claim) && (
+                    <button
+                      type="button"
+                      aria-label={`顯示出貨單 ${claim.claim_number}`}
+                      title="顯示出貨單"
+                      onClick={(event) => { event.stopPropagation(); setSlipClaim(claim); }}
+                      className="inline-flex h-9 w-9 items-center justify-center whitespace-nowrap rounded-lg border border-[#DED9D1] bg-white text-xs font-semibold text-[#42634B] min-[480px]:w-auto min-[480px]:px-2"
+                    >
+                      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="size-4 min-[480px]:hidden">
+                        <path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6" />
+                      </svg>
+                      <span className="hidden min-[480px]:inline">出貨單</span>
+                    </button>
+                  )}
+                </div>
               </article>
             ))
           ) : (
@@ -2121,12 +2188,25 @@ function CampaignDetailPage({
                         {claimProfit === null ? "待核對" : money(claimProfit)}
                       </td>
                       <td className="px-5 py-4 text-right">
-                        <button
-                          onClick={() => void openEditor({ claim })}
-                          className="text-sm font-semibold text-[#5E7665]"
-                        >
-                          展開完整訂單 →
-                        </button>
+                        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
+                          {canPreviewClaim(claim) && (
+                            <button
+                              type="button"
+                              aria-label={`顯示出貨單 ${claim.claim_number}`}
+                              onClick={(event) => { event.stopPropagation(); setSlipClaim(claim); }}
+                              className={`${secondary} whitespace-nowrap`}
+                            >
+                              顯示出貨單
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(event) => { event.stopPropagation(); void openEditor({ claim }); }}
+                            className="whitespace-nowrap text-sm font-semibold text-[#5E7665]"
+                          >
+                            展開完整訂單 →
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
