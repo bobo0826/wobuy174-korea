@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { getLiveSaleShipping, liveSaleShippingRule } from "@/lib/live-sale-shipping";
 
 type ConfirmationItem = {
   key: string;
@@ -18,10 +19,11 @@ const dateFormat = new Intl.DateTimeFormat("zh-TW", {
   day: "2-digit",
 });
 
-export default function LiveSaleConfirmationSlip({ number, createdAt, customer, items, onClose }: {
+export default function LiveSaleConfirmationSlip({ number, createdAt, customer, preferredDelivery, items, onClose }: {
   number: string;
   createdAt: string;
   customer: string;
+  preferredDelivery?: string | null;
   items: ConfirmationItem[];
   onClose: () => void;
 }) {
@@ -32,7 +34,8 @@ export default function LiveSaleConfirmationSlip({ number, createdAt, customer, 
   }, []);
 
   const date = new Date(createdAt);
-  const total = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  const subtotal = items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+  const shipping = preferredDelivery ? getLiveSaleShipping(preferredDelivery, subtotal) : null;
 
   return (
     <dialog
@@ -79,9 +82,14 @@ export default function LiveSaleConfirmationSlip({ number, createdAt, customer, 
               </li>
             ))}
           </ul>
-          <footer className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-b-2xl border-t border-[#CFCAC1] bg-[#F1F5F0] px-4 py-4 font-bold sm:px-6">
-            <span>商品合計</span>
-            <strong className="text-xl tabular-nums">{currency(total)}</strong>
+          <footer className="space-y-2 rounded-b-2xl border-t border-[#CFCAC1] bg-[#F1F5F0] px-4 py-4 sm:px-6">
+            <dl className="space-y-2 text-sm tabular-nums">
+              <div className="flex flex-wrap justify-between gap-x-3"><dt>商品小計</dt><dd className="font-semibold">{currency(subtotal)}</dd></div>
+              <div className="flex flex-wrap justify-between gap-x-3"><dt>預計配送</dt><dd className="font-semibold">{shipping?.method ?? "待確認"}</dd></div>
+              <div className="flex flex-wrap justify-between gap-x-3"><dt>運費</dt><dd className="font-semibold">{shipping ? (shipping.fee ? currency(shipping.fee) : "免運") : "待確認配送方式"}</dd></div>
+              {shipping && <div className="flex flex-wrap items-baseline justify-between gap-x-3 border-t border-[#D7E1D4] pt-2 font-bold"><dt>含運合計</dt><dd className="text-xl">{currency(shipping.total)}</dd></div>}
+            </dl>
+            <p className="text-sm leading-5 text-[#4C594F]">{liveSaleShippingRule}</p>
           </footer>
         </section>
       </div>

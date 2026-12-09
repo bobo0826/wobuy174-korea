@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { allocateLiveSaleStock, type ItemShortage } from "@/lib/live-sale-availability";
+import { getLiveSaleShipping, liveSaleShippingRule } from "@/lib/live-sale-shipping";
 import LiveSaleConfirmationSlip from "./live-sale-confirmation-slip";
 
 type Product = {
@@ -70,6 +71,7 @@ type Claim = {
   customer_id: string | null;
   customer_name: string;
   line_name: string;
+  customers?: Pick<Customer, "preferred_delivery_method"> | null;
   community_name: string;
   source_inbox_id: string | null;
   status: ClaimStatus;
@@ -515,6 +517,10 @@ function ClaimEditor({
     (sum, line) => sum + line.unitPrice * line.quantity,
     0,
   );
+  const showShipping = !initial || initial.status === "待結帳" || initial.status === "待核對";
+  const preferredDelivery = customers.find((customer) => customer.id === customerId)?.preferred_delivery_method ??
+    (customerId && customerId === initial?.customer_id ? initial.customers?.preferred_delivery_method : null);
+  const shipping = showShipping && lines.length && preferredDelivery ? getLiveSaleShipping(preferredDelivery, total) : null;
   const totalProfit = lines.reduce<number | null>((sum, line) => {
     const product = catalogById.get(line.productId);
     const liveProduct = liveProductById.get(line.liveSaleProductId);
@@ -1103,7 +1109,7 @@ function ClaimEditor({
           </div>
         )}
         <div className="flex flex-wrap justify-between gap-3 border-t border-[#F0EDE8] px-5 py-4 text-sm">
-          喊單總額 <b>{money(total)}</b>
+          <span>{showShipping ? "商品小計" : "喊單總額"} <b>{money(total)}</b></span>
           <span>
             訂單淨利{" "}
             <b className="text-[#477154]">
@@ -1111,6 +1117,14 @@ function ClaimEditor({
             </b>
           </span>
         </div>
+        {showShipping && <div className="space-y-2 border-t border-[#F0EDE8] bg-[#FCFBF9] px-5 py-4 text-sm">
+          <div className="flex flex-wrap justify-between gap-x-5 gap-y-2">
+            <span>預計配送 <b>{shipping?.method ?? "待確認"}</b></span>
+            <span>運費 <b>{shipping ? (shipping.fee ? money(shipping.fee) : "免運") : "待確認"}</b></span>
+            {shipping && <span className="font-semibold text-[#45634C]">含運合計 {money(shipping.total)}</span>}
+          </div>
+          <p className="leading-5 text-[#6F6960]">{liveSaleShippingRule}</p>
+        </div>}
       </section>
       <label className="mt-5 block text-sm font-semibold">
         內部備註
@@ -1733,6 +1747,7 @@ function CampaignDetailPage({
       number={slipClaim.claim_number}
       createdAt={slipClaim.created_at}
       customer={slipClaim.customer_name || slipClaim.line_name}
+      preferredDelivery={slipClaim.customers?.preferred_delivery_method}
       items={slipClaim.items.map((item, index) => {
         const product = item.product_id ? catalogById.get(item.product_id) : undefined;
         const liveProduct = item.live_sale_product_id ? liveProductById.get(item.live_sale_product_id) : undefined;
@@ -2084,6 +2099,7 @@ function CampaignDetailPage({
             </p>
             <h2 className="mt-1 text-lg font-semibold">未結單</h2>
             <p className="mt-1 text-xs text-[#8D877E]">「可結單」表示這筆喊單的所有品項數量都足夠。</p>
+            <p className="mt-1 text-xs leading-5 text-[#6F6960]">{liveSaleShippingRule}</p>
           </div>
           <div className="flex gap-2">
             <span className={button}>未結單</span>

@@ -192,7 +192,7 @@ export async function GET(request: NextRequest, { params }: Context) {
 
     const { data: claims, error: claimError } = await supabase
       .from("live_sale_claims")
-      .select("id, campaign_id, claim_number, customer_id, customer_name, line_name, community_name, source_inbox_id, status, notification_status, claim_total, note, payment_marked_at, payment_marked_by, converted_order_id, created_at, updated_at, customers(id, name, line_name)")
+      .select("id, campaign_id, claim_number, customer_id, customer_name, line_name, community_name, source_inbox_id, status, notification_status, claim_total, note, payment_marked_at, payment_marked_by, converted_order_id, created_at, updated_at, customers(id, name, line_name, preferred_delivery_method)")
       .eq("campaign_id", id)
       .order("created_at", { ascending: false });
     if (claimError) throw claimError;

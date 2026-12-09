@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { InstallAppButton } from "./pwa-install";
 
@@ -811,11 +811,14 @@ function CustomerManagement() {
   const emptyForm = { name: "", lineName: "", customerCategory: "社群", preferredDeliveryMethod: "自取", phone: "", address: "" };
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [query, setQuery] = useState("");
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const listScroll = useRef(0);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -834,6 +837,23 @@ function CustomerManagement() {
   useEffect(() => { void loadCustomers(); }, []);
 
   const openNew = () => { setEditing(null); setForm(emptyForm); setError(""); setNotice(""); setShowForm(true); };
+  const openDetails = (customer: Customer) => {
+    if (saving) return;
+    listScroll.current = window.scrollY;
+    setDetailId(customer.id);
+    setShowForm(false);
+    setEditing(null);
+    setError("");
+    setNotice("");
+    window.scrollTo(0, 0);
+  };
+  const backToList = () => {
+    setDetailId(null);
+    setShowForm(false);
+    setEditing(null);
+    setError("");
+    requestAnimationFrame(() => window.scrollTo(0, listScroll.current));
+  };
   const openEdit = (customer: Customer) => { setEditing(customer); setForm({ name: customer.name, lineName: customer.line_name, customerCategory: customer.customer_category || "社群", preferredDeliveryMethod: customer.preferred_delivery_method || "自取", phone: customer.phone, address: customer.address }); setError(""); setNotice(""); setShowForm(true); };
   const updateForm = (field: keyof typeof emptyForm, value: string) => setForm((previous) => ({ ...previous, [field]: value }));
   const saveCustomer = async (event: FormEvent<HTMLFormElement>) => {
@@ -853,41 +873,74 @@ function CustomerManagement() {
     finally { setSaving(false); }
   };
   const removeCustomer = async (customer: Customer) => {
-    if (!window.confirm(`確定要刪除「${customer.name}」的客戶資料嗎？`)) return;
+    if (removing || !window.confirm(`確定要刪除「${customer.name}」的客戶資料嗎？`)) return;
+    setRemoving(true);
     setError("");
+    setNotice("");
     try {
       const response = await fetch(`/api/customers?id=${encodeURIComponent(customer.id)}`, { method: "DELETE" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "無法刪除客戶資料。");
       setCustomers((previous) => previous.filter((item) => item.id !== customer.id));
+      backToList();
       setNotice("客戶資料已刪除。");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "無法刪除客戶資料。"); }
+    finally { setRemoving(false); }
   };
+  const detail = customers.find((customer) => customer.id === detailId);
   const visibleCustomers = customers.filter((customer) => [customer.name, customer.line_name, customer.customer_category, customer.preferred_delivery_method, customer.phone, customer.address].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const inputClass = "mt-2 h-11 w-full rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-normal outline-none placeholder:text-[#AAA39A]";
+  const categoryBadge = (category: Customer["customer_category"]) => <span className={`inline-flex shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ${category === "員工" ? "bg-[#E8F0FF] text-[#456992]" : "bg-[#EAF5ED] text-[#456A4D]"}`}>{category || "社群"}</span>;
 
   return <>
-    <Header eyebrow="CUSTOMERS" title="客戶管理" description="集中管理客戶類別、常用交易方式與收件資料。"><Primary onClick={openNew}>＋ 新增客戶</Primary></Header>
+    {detail ? (
+      <Header eyebrow="CUSTOMER DETAIL" title={detail.name} description="客戶詳細資料">
+        <Secondary onClick={backToList} disabled={saving || removing}>返回客戶管理</Secondary>
+        {!showForm && <>
+          <Secondary onClick={() => openEdit(detail)} disabled={removing}>編輯客戶</Secondary>
+          <Secondary onClick={() => void removeCustomer(detail)} disabled={removing} className="border-[#F0D6C2] text-[#A35F37]">{removing ? "刪除中…" : "刪除客戶"}</Secondary>
+        </>}
+      </Header>
+    ) : <Header eyebrow="CUSTOMERS" title="客戶管理" description="點一下客戶所在的列，即可查看詳細資料。"><Primary onClick={openNew} disabled={saving}>＋ 新增客戶</Primary></Header>}
     {notice && <Card className="mb-5 border-[#D9E5DB] bg-[#EEF5EF] p-4 text-sm font-semibold text-[#45634C]">{notice}</Card>}
     {error && <Card className="mb-5 border-[#F0D6C2] bg-[#FFF7F0] p-4 text-sm font-semibold text-[#9B562A]">{error}</Card>}
     {showForm && <Card className="mb-5 p-5 sm:p-6"><div className="flex items-center justify-between gap-4"><div><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">CUSTOMER FORM</p><h2 className="mt-1 text-xl font-semibold">{editing ? "編輯客戶" : "新增客戶"}</h2></div><button aria-label="關閉客戶表單" onClick={() => setShowForm(false)} className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E7E2DB] text-lg text-[#777168]">×</button></div><form onSubmit={saveCustomer} className="mt-5"><div className="grid gap-4 sm:grid-cols-2"><label className="text-sm font-semibold text-[#58534C]">客戶姓名<input required value={form.name} onChange={(event) => updateForm("name", event.target.value)} placeholder="例如：王思妤" className={inputClass} /></label><label className="text-sm font-semibold text-[#58534C]">LINE@名稱<input value={form.lineName} onChange={(event) => updateForm("lineName", event.target.value)} placeholder="例如：@szu.yi" className={inputClass} /></label><label className="text-sm font-semibold text-[#58534C]">類別<select value={form.customerCategory} onChange={(event) => updateForm("customerCategory", event.target.value)} className={inputClass}><option>員工</option><option>社群</option></select></label><label className="text-sm font-semibold text-[#58534C]">常用交易方式<select value={form.preferredDeliveryMethod} onChange={(event) => updateForm("preferredDeliveryMethod", event.target.value)} className={inputClass}><option>自取</option><option>賣貨便</option></select></label><label className="text-sm font-semibold text-[#58534C]">電話<input value={form.phone} onChange={(event) => updateForm("phone", event.target.value)} placeholder="例如：0912-456-789" className={inputClass} /></label><label className="text-sm font-semibold text-[#58534C]">地址／取貨門市<input value={form.address} onChange={(event) => updateForm("address", event.target.value)} placeholder="例如：台南市中西區府前路一段 120 號／永康門市" className={inputClass} /></label></div><div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Secondary onClick={() => setShowForm(false)}>取消</Secondary><Primary type="submit" disabled={saving}>{saving ? "儲存中…" : "儲存客戶"}</Primary></div></form></Card>}
-    <Card className="overflow-hidden">
+    {detail ? (!showForm && <Card className="p-5 sm:p-6">
+      <h2 className="text-lg font-semibold">客戶資料</h2>
+      <dl className="mt-4 grid grid-cols-2 gap-4 text-sm sm:gap-5">
+        <div><dt className="mb-1 text-[#706A61]">類別</dt><dd>{categoryBadge(detail.customer_category)}</dd></div>
+        <div><dt className="mb-1 text-[#706A61]">常用交易方式</dt><dd className="font-semibold">{detail.preferred_delivery_method || "自取"}</dd></div>
+        <div className="min-w-0"><dt className="mb-1 text-[#706A61]">客戶姓名</dt><dd className="font-semibold [overflow-wrap:anywhere]">{detail.name}</dd></div>
+        <div className="min-w-0"><dt className="mb-1 text-[#706A61]">LINE@名稱</dt><dd className="font-semibold [overflow-wrap:anywhere]">{detail.line_name || "—"}</dd></div>
+        <div><dt className="mb-1 text-[#706A61]">電話</dt><dd className="break-words font-semibold">{detail.phone || "—"}</dd></div>
+        <div className="col-span-2 min-w-0 sm:col-span-1"><dt className="mb-1 text-[#706A61]">地址／取貨門市</dt><dd className="whitespace-pre-wrap break-words font-semibold">{detail.address || "—"}</dd></div>
+      </dl>
+    </Card>) : <Card className="overflow-hidden">
       <div className="flex flex-col gap-3 border-b border-[#F0EDE8] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
         <Search value={query} onChange={setQuery} placeholder="搜尋客戶、LINE@、類別、方式、電話或門市" />
         <span className="text-xs text-[#807A71]">共 {customers.length} 位客戶</span>
       </div>
-      <div className="divide-y divide-[#F0EDE8] md:hidden">{loading ? <p className="px-5 py-10 text-center text-sm text-[#8D877E]">載入客戶資料中…</p> : visibleCustomers.length ? visibleCustomers.map((customer) => {
-        const category = customer.customer_category || "社群";
-        return <article key={customer.id} onClick={() => openEdit(customer)} className="flex cursor-pointer items-center gap-3 px-4 py-3 hover:bg-[#FCFBF9]"><span className={`inline-flex shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold ${category === "員工" ? "bg-[#E8F0FF] text-[#456992]" : "bg-[#EAF5ED] text-[#456A4D]"}`}>{category}</span><span className="min-w-0 flex-1"><b className="block truncate text-base text-[#4A4640]">{customer.name}</b><small className="mt-0.5 block truncate text-xs text-[#807A72]">LINE@：{customer.line_name || "—"}</small></span><button onClick={(event) => { event.stopPropagation(); openEdit(customer); }} className="shrink-0 text-sm font-semibold text-[#5E7665]">編輯</button><button onClick={(event) => { event.stopPropagation(); void removeCustomer(customer); }} className="shrink-0 text-sm font-semibold text-[#A35F37]">刪除</button></article>;
-      }) : <p className="px-5 py-10 text-center text-sm text-[#8D877E]">尚無客戶資料。請按「新增客戶」建立第一位客戶。</p>}</div>
-      <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[1120px] text-left">
-        <thead className="bg-[#FBFAF8] text-[11px] font-semibold tracking-wide text-[#928C83]"><tr><th className="px-6 py-3">類別</th><th className="px-3 py-3">客戶姓名</th><th className="px-3 py-3">LINE@名稱</th><th className="px-3 py-3">常用交易方式</th><th className="px-3 py-3">電話</th><th className="px-3 py-3">地址／取貨門市</th><th className="px-6 py-3 text-right">操作</th></tr></thead>
-        <tbody className="divide-y divide-[#F0EDE8] text-sm">{loading ? <tr><td colSpan={7} className="px-6 py-10 text-center text-[#8D877E]">載入客戶資料中…</td></tr> : visibleCustomers.length ? visibleCustomers.map((customer) => {
-          const category = customer.customer_category || "社群";
-          return <tr key={customer.id} className="hover:bg-[#FCFBF9]"><td className="px-6 py-4"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${category === "員工" ? "bg-[#E8F0FF] text-[#456992]" : "bg-[#EAF5ED] text-[#456A4D]"}`}>{category}</span></td><td className="px-3 py-4 font-semibold text-[#4A4640]">{customer.name}</td><td className="px-3 py-4 text-[#625D55]">{customer.line_name || "—"}</td><td className="px-3 py-4 text-[#625D55]">{customer.preferred_delivery_method || "自取"}</td><td className="px-3 py-4 text-[#625D55]">{customer.phone || "—"}</td><td className="px-3 py-4 text-[#625D55]">{customer.address || "—"}</td><td className="px-6 py-4 text-right"><button onClick={() => openEdit(customer)} className="mr-4 text-sm font-semibold text-[#5E7665]">編輯</button><button onClick={() => { void removeCustomer(customer); }} className="text-sm font-semibold text-[#A35F37]">刪除</button></td></tr>;
-        }) : <tr><td colSpan={7} className="px-6 py-10 text-center text-[#8D877E]">尚無客戶資料。請按「新增客戶」建立第一位客戶。</td></tr>}</tbody>
+      <div className="divide-y divide-[#F0EDE8] md:hidden">{loading ? <p className="px-5 py-10 text-center text-sm text-[#8D877E]">載入客戶資料中…</p> : visibleCustomers.length ? visibleCustomers.map((customer) => (
+        <button key={customer.id} type="button" aria-label={`查看 ${customer.name} 的客戶資料`} disabled={saving} onClick={() => openDetails(customer)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-[#FCFBF9] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#5E7665]">
+          {categoryBadge(customer.customer_category)}
+          <span className="min-w-0 flex-1"><b className="block truncate text-base text-[#4A4640]">{customer.name}</b><small className="mt-0.5 block truncate text-xs text-[#807A72]">LINE@：{customer.line_name || "—"}</small></span>
+          <span aria-hidden="true" className="text-lg text-[#5E7665]">›</span>
+        </button>
+      )) : <p className="px-5 py-10 text-center text-sm text-[#8D877E]">{query.trim() ? "找不到符合的客戶。" : "尚無客戶資料。請按「新增客戶」建立第一位客戶。"}</p>}</div>
+      <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[650px] text-left">
+        <thead className="bg-[#FBFAF8] text-[11px] font-semibold tracking-wide text-[#928C83]"><tr><th className="px-6 py-3">類別</th><th className="px-3 py-3">客戶姓名</th><th className="px-3 py-3">LINE@名稱</th><th className="whitespace-nowrap px-3 py-3">常用交易方式</th><th className="px-3 py-3">電話</th><th className="px-3 py-3">地址／取貨門市</th></tr></thead>
+        <tbody className="divide-y divide-[#F0EDE8] text-sm">{loading ? <tr><td colSpan={6} className="px-6 py-10 text-center text-[#8D877E]">載入客戶資料中…</td></tr> : visibleCustomers.length ? visibleCustomers.map((customer) => (
+          <tr key={customer.id} onClick={() => openDetails(customer)} className="cursor-pointer hover:bg-[#FCFBF9] focus-within:bg-[#FCFBF9]">
+            <td className="px-6 py-4">{categoryBadge(customer.customer_category)}</td>
+            <td className="px-3 py-4"><button type="button" aria-label={`查看 ${customer.name} 的客戶資料`} disabled={saving} onClick={(event) => { event.stopPropagation(); openDetails(customer); }} className="text-left font-semibold text-[#45634C] hover:underline focus-visible:underline [overflow-wrap:anywhere]">{customer.name}</button></td>
+            <td className="px-3 py-4 text-[#625D55] [overflow-wrap:anywhere]">{customer.line_name || "—"}</td>
+            <td className="px-3 py-4 text-[#625D55]">{customer.preferred_delivery_method || "自取"}</td>
+            <td className="whitespace-nowrap px-3 py-4 text-[#625D55]">{customer.phone || "—"}</td>
+            <td className="px-3 py-4 text-[#625D55] [overflow-wrap:anywhere]">{customer.address || "—"}</td>
+          </tr>
+        )) : <tr><td colSpan={6} className="px-6 py-10 text-center text-[#8D877E]">{query.trim() ? "找不到符合的客戶。" : "尚無客戶資料。請按「新增客戶」建立第一位客戶。"}</td></tr>}</tbody>
       </table></div>
-    </Card>
+    </Card>}
   </>;
 }
 

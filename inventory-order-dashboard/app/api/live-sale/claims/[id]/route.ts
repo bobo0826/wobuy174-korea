@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
 import { promoteLiveSaleProduct } from "@/lib/live-sale-products";
+import { getLiveSaleShipping } from "@/lib/live-sale-shipping";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -280,8 +281,7 @@ async function convertToOrder(id: string) {
   if (productError || (products ?? []).length !== productIds.length) throw new Error("部分商品不存在，請重新核對後再轉訂單。 ");
   const productsById = new Map((products ?? []).map((product) => [product.id, product]));
   const subtotal = sourceItems.reduce((sum, item) => sum + Number(item.unit_price) * Number(item.quantity), 0);
-  const deliveryMethod = customer.preferred_delivery_method === "賣貨便" ? "賣貨便" : "門市自取";
-  const deliveryFee = deliveryMethod === "賣貨便" && subtotal < 2500 ? 38 : 0;
+  const { method: deliveryMethod, fee: deliveryFee } = getLiveSaleShipping(customer.preferred_delivery_method ?? "自取", subtotal);
   const costTotal = sourceItems.reduce((sum, item) => sum + (Number(productsById.get(item.product_id as string)?.cost) || 0) * Number(item.quantity), 0);
   const orderDate = taipeiToday();
   let createdOrderId = "";
