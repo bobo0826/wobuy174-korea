@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-type DisplayStatus = "未通知" | "已通知" | "已出貨";
+type NotificationStatus = "未通知" | "已通知";
+type DisplayStatus = NotificationStatus | "已出貨";
 type OrderStatus = "預購中" | "未出貨" | "已出貨" | "已取消";
 
 type ConfirmedLiveSaleOrder = {
@@ -10,7 +11,7 @@ type ConfirmedLiveSaleOrder = {
   claim_number: string;
   customer_name: string;
   line_name: string;
-  notification_status: "未通知" | "已通知";
+  notification_status: NotificationStatus;
   claim_total: number;
   created_at: string;
   campaign: { id: string; name: string; campaign_code: string } | null;
@@ -67,7 +68,8 @@ export function ConfirmedLiveSaleOrdersPage() {
   const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 50, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [bulkSaving, setBulkSaving] = useState(false);
-  const [bulkStatus, setBulkStatus] = useState<DisplayStatus>("未通知");
+  const [notificationStatus, setNotificationStatus] = useState<NotificationStatus>("未通知");
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const selectedCampaign = campaigns.find((campaign) => campaign.id === campaignId) ?? null;
@@ -102,10 +104,10 @@ export function ConfirmedLiveSaleOrdersPage() {
           if (!campaignId && nextCampaigns.length) setCampaignId(nextCampaigns[0].id);
           setOrders(result.orders ?? []);
           setPagination(result.pagination ?? { page, pageSize: 50, total: 0, totalPages: 1 });
-          setError("");
+          setLoadError("");
         }
       } catch (reason) {
-        if (active) setError(reason instanceof Error ? reason.message : "無法讀取已結單訂單。 ");
+        if (active) setLoadError(reason instanceof Error ? reason.message : "無法讀取已結單訂單。 ");
       } finally {
         if (active) setLoading(false);
       }
@@ -119,6 +121,7 @@ export function ConfirmedLiveSaleOrdersPage() {
 
   const selectedOrders = useMemo(() => orders.filter((item) => selectedIds.includes(item.id)), [orders, selectedIds]);
   const printableOrders = selectedOrders.filter((item) => item.order.status !== "已取消");
+  const shippableOrders = selectedOrders.filter((item) => item.order.status === "預購中" || item.order.status === "未出貨");
   const allVisibleSelected = Boolean(orders.length) && orders.every((item) => selectedIds.includes(item.id));
 
   const toggleOrder = (id: string) => {
@@ -169,30 +172,31 @@ export function ConfirmedLiveSaleOrdersPage() {
     URL.revokeObjectURL(url);
   };
 
-  const applyBulkStatus = async () => {
+  const applyBulkStatus = async (nextStatus: DisplayStatus) => {
+    if (bulkSaving || loading || loadError) return;
     if (!selectedOrders.length) {
       setError("請先勾選要修改的已結單訂單。 ");
       return;
     }
-    const shippableOrders = selectedOrders.filter((item) => item.order.status !== "已出貨" && item.order.status !== "已取消");
-    if (bulkStatus === "已出貨" && !shippableOrders.length) {
+    const ship = nextStatus === "已出貨";
+    const targets = ship ? shippableOrders : selectedOrders;
+    if (!targets.length) {
       setError("選取的訂單皆已出貨或已取消，沒有可出貨的訂單。 ");
       return;
     }
-    const targetCount = bulkStatus === "已出貨" ? shippableOrders.length : selectedOrders.length;
-    const message = bulkStatus === "已出貨"
-      ? `確認將 ${targetCount} 筆已結單訂單設為已出貨？系統會逐筆扣除庫存。`
-      : `確認將 ${targetCount} 筆已結單訂單改為「${bulkStatus}」？`;
+    const skipped = selectedOrders.length - targets.length;
+    const message = ship
+      ? `確認將 ${targets.length} 筆訂單標記為已出貨？系統會逐筆扣除庫存。${skipped ? `\n已出貨或已取消的 ${skipped} 筆訂單會略過。` : ""}`
+      : `確認將 ${targets.length} 筆已結單訂單改為「${nextStatus}」？`;
     if (!window.confirm(message)) return;
 
     setBulkSaving(true);
     setError("");
     setNotice("");
-    const targets = bulkStatus === "已出貨" ? shippableOrders : selectedOrders;
     const failures: string[] = [];
     for (const item of targets) {
       try {
-        const response = bulkStatus === "已出貨"
+        const response = ship
           ? await fetch(`/api/orders/${item.order.id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
@@ -201,7 +205,7 @@ export function ConfirmedLiveSaleOrdersPage() {
           : await fetch(`/api/live-sale/claims/${item.id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "setNotification", notificationStatus: bulkStatus }),
+            body: JSON.stringify({ action: "setNotification", notificationStatus: nextStatus }),
           });
         const result = await response.json();
         if (!response.ok) throw new Error(result.message ?? "更新失敗。 ");
@@ -212,8 +216,9 @@ export function ConfirmedLiveSaleOrdersPage() {
     setSelectedIds([]);
     setReloadKey((value) => value + 1);
     setBulkSaving(false);
-    if (failures.length) setError(`${failures.length} 筆未更新：${failures.join("；")}`);
-    else setNotice(`已更新 ${targets.length} 筆已結單訂單為「${bulkStatus}」。`);
+    const succeeded = targets.length - failures.length;
+    if (failures.length) setError(`已更新 ${succeeded} 筆，${failures.length} 筆未完成：${failures.join("；")}`);
+    else setNotice(`已更新 ${succeeded} 筆已結單訂單為「${nextStatus}」。${skipped ? `已略過 ${skipped} 筆。` : ""}`);
   };
 
   const openOrder = (orderId: string) => {
@@ -263,6 +268,7 @@ export function ConfirmedLiveSaleOrdersPage() {
         <a href={campaignHref} className="inline-flex h-11 items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-4 text-sm font-semibold text-[#5E7665]">連線檔期</a>
       </div>
 
+      {loadError && <p role="alert" className="mb-5 rounded-xl border border-[#F1D4C4] bg-[#FFF7F0] px-4 py-3 text-sm font-semibold text-[#9B562A]">{loadError}</p>}
       {error && <p role="alert" className="mb-5 rounded-xl border border-[#F1D4C4] bg-[#FFF7F0] px-4 py-3 text-sm font-semibold text-[#9B562A]">{error}</p>}
       {notice && <p role="status" className="mb-5 rounded-xl border border-[#D9E5DB] bg-[#EEF5EF] px-4 py-3 text-sm font-semibold text-[#477154]">{notice}</p>}
 
@@ -286,7 +292,24 @@ export function ConfirmedLiveSaleOrdersPage() {
             <span className="text-xs text-[#807A71]">本頁 {orders.length} 筆／共 {pagination.total} 筆</span>
           </div>
           <div className="flex gap-2 overflow-x-auto">{(["全部", "未通知", "已通知", "已出貨"] as const).map((item) => <button key={item} onClick={() => setStatus(item)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>{item}</button>)}</div>
-          {selectedOrders.length > 0 && <div className="flex flex-col gap-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm font-semibold text-[#4B5F50]">已選取 {selectedOrders.length} 筆已結單訂單</p><div className="flex flex-wrap gap-2"><button onClick={printSelected} disabled={!printableOrders.length || bulkSaving} className={outlineButton}>批量列印出貨單</button><button onClick={exportSelected} disabled={bulkSaving} className={outlineButton}>批量匯出訂單</button><select value={bulkStatus} onChange={(event) => setBulkStatus(event.target.value as DisplayStatus)} disabled={bulkSaving} className="h-10 rounded-xl border border-[#DED9D1] bg-white px-3 text-sm font-semibold text-[#5E7665] disabled:opacity-45"><option>未通知</option><option>已通知</option><option>已出貨</option></select><button onClick={() => { void applyBulkStatus(); }} disabled={bulkSaving} className="inline-flex h-10 items-center justify-center rounded-xl bg-[#5D7B64] px-3 text-sm font-semibold text-white disabled:opacity-45">{bulkSaving ? "更新中…" : "修改訂單狀況"}</button><button onClick={() => { void deleteOrders(selectedOrders); }} disabled={bulkSaving} className="inline-flex h-10 items-center justify-center rounded-xl border border-[#F0D6C2] bg-white px-3 text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除未出貨訂單</button><button onClick={() => setSelectedIds([])} disabled={bulkSaving} className="h-10 px-2 text-sm font-semibold text-[#5E7665]">取消選取</button></div></div>}
+          <div className="space-y-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-[#4B5F50]" id="bulk-shipment-selection">
+                {bulkSaving ? "處理中…" : selectedOrders.length ? `已選取 ${selectedOrders.length} 筆，可出貨 ${shippableOrders.length} 筆` : "勾選訂單後可批量出貨"}
+              </p>
+              <button type="button" onClick={() => { void applyBulkStatus("已出貨"); }} disabled={!shippableOrders.length || bulkSaving || loading || Boolean(loadError)} aria-describedby="bulk-shipment-selection" className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-xl bg-[#48664F] px-3 text-sm font-semibold text-white hover:bg-[#3E5945] disabled:cursor-not-allowed disabled:opacity-45">批量已出貨</button>
+            </div>
+            {selectedOrders.length > 0 && <div className="flex flex-wrap gap-2 border-t border-[#D9E4DE] pt-3">
+              <button onClick={printSelected} disabled={!printableOrders.length || bulkSaving} className={outlineButton}>批量列印出貨單</button>
+              <button onClick={exportSelected} disabled={bulkSaving} className={outlineButton}>批量匯出訂單</button>
+              <div className="flex flex-wrap gap-2">
+                <select aria-label="通知狀態" value={notificationStatus} onChange={(event) => setNotificationStatus(event.target.value as NotificationStatus)} disabled={bulkSaving} className="h-10 rounded-xl border border-[#DED9D1] bg-white px-3 text-sm font-semibold text-[#5E7665] disabled:opacity-45"><option>未通知</option><option>已通知</option></select>
+                <button onClick={() => { void applyBulkStatus(notificationStatus); }} disabled={bulkSaving || loading || Boolean(loadError)} className={outlineButton}>修改通知狀態</button>
+              </div>
+              <button onClick={() => { void deleteOrders(selectedOrders); }} disabled={bulkSaving} className="inline-flex h-10 items-center justify-center rounded-xl border border-[#F0D6C2] bg-white px-3 text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除未出貨訂單</button>
+              <button onClick={() => setSelectedIds([])} disabled={bulkSaving} className="h-10 px-2 text-sm font-semibold text-[#5E7665]">取消選取</button>
+            </div>}
+          </div>
         </div>
 
         <div className="divide-y divide-[#F0EDE8] md:hidden">
