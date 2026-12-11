@@ -15,6 +15,36 @@ type Draft = {
 // 缺貨件數：零表示數量足夠，null 表示尚無可核對的商品庫存。
 export type ItemShortage = number | null;
 
+export function countsTowardLiveSaleDemand(claimStatus: string, orderStatus?: string) {
+  return claimStatus !== "已取消" && orderStatus !== "已取消" && orderStatus !== "已出貨";
+}
+
+export type LiveSaleDemandSource = {
+  claimId: string;
+  claimNumber: string;
+  customerName: string;
+  quantity: number;
+  createdAt: string;
+};
+
+export function summarizePendingLiveSaleStock(
+  availableQuantity: number | null,
+  pending: readonly LiveSaleDemandSource[],
+) {
+  const pendingShipmentQuantity = pending.reduce((total, source) => total + source.quantity, 0);
+  let remaining = Math.max(0, availableQuantity ?? 0);
+  const shortageQuantity = pendingShipmentQuantity === 0 ? 0 : availableQuantity === null ? null : Math.max(0, pendingShipmentQuantity - remaining);
+  const affectedCustomers: Array<Pick<LiveSaleDemandSource, "claimId" | "claimNumber" | "customerName" | "quantity">> = [];
+  if (shortageQuantity) {
+    for (const source of [...pending].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.claimNumber.localeCompare(b.claimNumber, "zh-TW", { numeric: true }))) {
+      const allocated = Math.min(source.quantity, remaining);
+      remaining -= allocated;
+      if (allocated < source.quantity) affectedCustomers.push({ claimId: source.claimId, claimNumber: source.claimNumber, customerName: source.customerName, quantity: source.quantity - allocated });
+    }
+  }
+  return { pendingShipmentQuantity, shortageQuantity, purchaseQuantity: shortageQuantity, affectedCustomers };
+}
+
 export function allocateLiveSaleStock(
   stockByProduct: ReadonlyMap<string, number>,
   claims: readonly StockClaim[],
@@ -42,8 +72,7 @@ export function allocateLiveSaleStock(
 
   for (const claim of ordered) {
     const converted = claim.converted_order;
-    if (claim.status === "已取消" ||
-      (claim.status === "已轉訂單" && (converted?.status === "已出貨" || converted?.status === "已取消"))) continue;
+    if (!countsTowardLiveSaleDemand(claim.status, converted?.status)) continue;
 
     if (draft?.claimId === claim.id) {
       draftItems = allocateDraft(draft.items);

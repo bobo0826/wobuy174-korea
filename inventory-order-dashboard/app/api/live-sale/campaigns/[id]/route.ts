@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
 import { googleSheetCsvUrls } from "@/lib/google-sheet-import";
 import { promoteLiveSaleProduct } from "@/lib/live-sale-products";
+import { countsTowardLiveSaleDemand, summarizePendingLiveSaleStock, type LiveSaleDemandSource } from "@/lib/live-sale-availability";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ id: string }> };
 type ClaimStatus = "待核對" | "待結帳" | "已結帳" | "已轉訂單" | "已取消";
+type ConvertedOrder = Record<string, unknown> & { status: string; order_items: Array<Record<string, unknown>> };
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const campaignStatuses = ["進行中", "已結單", "已封存"];
@@ -29,7 +31,7 @@ function buildCampaignDetail(
   items: Array<Record<string, unknown>>,
   products: Array<Record<string, unknown>>,
   allocations: Array<Record<string, unknown>>,
-  convertedOrders: Array<Record<string, unknown>>,
+  convertedOrders: ConvertedOrder[],
   liveSaleProducts: Array<Record<string, unknown>>,
 ) {
   const itemsByClaim = new Map<string, Array<Record<string, unknown>>>();
@@ -47,7 +49,7 @@ function buildCampaignDetail(
     ]),
   );
   const convertedOrderById = new Map(convertedOrders.map((order) => [order.id as string, order]));
-  const hydratedClaims: Array<Record<string, unknown> & { items: Array<Record<string, unknown>> }> = claims.map((claim) => ({
+  const hydratedClaims: Array<Record<string, unknown> & { items: Array<Record<string, unknown>>; converted_order: ConvertedOrder | null }> = claims.map((claim) => ({
     ...claim,
     converted_order: typeof claim.converted_order_id === "string" ? convertedOrderById.get(claim.converted_order_id) ?? null : null,
     items: itemsByClaim.get(claim.id as string) ?? [],
@@ -64,8 +66,30 @@ function buildCampaignDetail(
     demandQuantity: number;
     paidQuantity: number;
     unresolvedQuantity: number;
-    sourceClaims: Array<{ claimId: string; claimNumber: string; customerId: string; customerName: string; quantity: number; createdAt: string }>;
+    sourceClaims: Array<LiveSaleDemandSource & { customerId: string }>;
+    pendingClaims: LiveSaleDemandSource[];
   }>();
+
+  const lineFor = (item: Record<string, unknown>) => {
+    const liveSaleProductId = text(item.live_sale_product_id) || null;
+    const productId = text(item.product_id) || (liveSaleProductId ? text(liveProductById.get(liveSaleProductId)?.promoted_product_id) : "") || null;
+    const key = productId ?? (liveSaleProductId ? `live:${liveSaleProductId}` : `unresolved:${String(item.product_name)}:${String(item.specification)}`);
+    const current = procurementLines.get(key) ?? {
+      productId,
+      liveSaleProductId,
+      productName: String(item.product_name || "待確認商品"),
+      specification: String(item.specification || ""),
+      category: String(item.category || ""),
+      orderStatus: "已下單" as const,
+      demandQuantity: 0,
+      paidQuantity: 0,
+      unresolvedQuantity: 0,
+      sourceClaims: [],
+      pendingClaims: [],
+    };
+    procurementLines.set(key, current);
+    return current;
+  };
 
   for (const claim of hydratedClaims) {
     const status = claim.status as ClaimStatus;
@@ -77,35 +101,29 @@ function buildCampaignDetail(
     if (status === "待核對") summary.unresolvedCount += 1;
     if (status === "已取消") continue;
 
-    for (const item of claim.items as Array<Record<string, unknown>>) {
-      const productId = typeof item.product_id === "string" && item.product_id ? item.product_id : null;
-      const liveSaleProductId = typeof item.live_sale_product_id === "string" && item.live_sale_product_id ? item.live_sale_product_id : null;
-      const key = productId ?? (liveSaleProductId ? `live:${liveSaleProductId}` : `unresolved:${String(item.product_name)}:${String(item.specification)}`);
-      const current = procurementLines.get(key) ?? {
-        productId,
-        liveSaleProductId,
-        productName: String(item.product_name || "待確認商品"),
-        specification: String(item.specification || ""),
-        category: String(item.category || ""),
-        orderStatus: "已下單" as const,
-        demandQuantity: 0,
-        paidQuantity: 0,
-        unresolvedQuantity: 0,
-        sourceClaims: [],
-      };
+    const source = {
+      claimId: String(claim.id),
+      claimNumber: String(claim.claim_number),
+      customerId: text(claim.customer_id),
+      customerName: text(claim.customer_name) || text(claim.line_name) || "未配對客戶",
+      createdAt: String(claim.created_at),
+    };
+    // 歷史數量保留原始喊單，不受出貨或正式訂單調整影響。
+    for (const item of claim.items) {
+      const current = lineFor(item);
       const quantity = Number(item.quantity) || 0;
       current.demandQuantity += quantity;
       if (status === "已結帳" || status === "已轉訂單") current.paidQuantity += quantity;
-      if (!productId || status === "待核對") current.unresolvedQuantity += quantity;
-      current.sourceClaims.push({
-        claimId: String(claim.id),
-        claimNumber: String(claim.claim_number),
-        customerId: text(claim.customer_id),
-        customerName: text(claim.customer_name) || text(claim.line_name) || "未配對客戶",
-        quantity,
-        createdAt: String(claim.created_at),
-      });
-      procurementLines.set(key, current);
+      if (!current.productId || status === "待核對") current.unresolvedQuantity += quantity;
+      current.sourceClaims.push({ ...source, quantity });
+    }
+
+    // 已轉單且尚未出貨時，按正式訂單目前的品項與數量計算，不重算原始喊單。
+    if (!countsTowardLiveSaleDemand(status, claim.converted_order?.status)) continue;
+    for (const item of claim.converted_order?.order_items ?? claim.items) {
+      const quantity = Number(item.quantity);
+      if (!Number.isInteger(quantity) || quantity <= 0) continue;
+      lineFor(item).pendingClaims.push({ ...source, quantity });
     }
   }
 
@@ -134,26 +152,20 @@ function buildCampaignDetail(
       paidQuantity: 0,
       unresolvedQuantity: 0,
       sourceClaims: [],
+      pendingClaims: [],
     });
   }
 
-  const procurement = [...procurementLines.values()].map(({ sourceClaims, ...line }) => {
+  const procurement = [...procurementLines.values()].map(({ sourceClaims, pendingClaims, ...line }) => {
     const product = line.productId ? productById.get(line.productId) : undefined;
     const displayProduct = product ?? (line.liveSaleProductId ? liveProductById.get(line.liveSaleProductId) : undefined);
     const availableQuantity = product && product.available_stock !== null && product.available_stock !== undefined ? Number(product.available_stock) : null;
-    let remaining = availableQuantity ?? 0;
-    const affectedCustomers: Array<{ claimId: string; claimNumber: string; customerName: string; quantity: number }> = [];
     const buyers = new Map<string, { id: string; name: string; quantity: number }>();
     for (const source of sourceClaims.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
       const buyerId = source.customerId || source.claimId;
       const buyer = buyers.get(buyerId);
       if (buyer) buyer.quantity += source.quantity;
       else buyers.set(buyerId, { id: buyerId, name: source.customerName, quantity: source.quantity });
-      if (availableQuantity !== null) {
-        const unavailable = Math.max(0, source.quantity - Math.max(0, remaining));
-        remaining -= source.quantity;
-        if (unavailable) affectedCustomers.push({ claimId: source.claimId, claimNumber: source.claimNumber, customerName: source.customerName, quantity: unavailable });
-      }
     }
     return {
       ...line,
@@ -164,11 +176,9 @@ function buildCampaignDetail(
         ? receivedByProductId.get(line.productId) ?? 0
         : null,
       availableQuantity,
-      purchaseQuantity: line.orderStatus === "未下單" ? 0 : availableQuantity === null ? null : Math.max(0, line.demandQuantity - availableQuantity),
+      ...summarizePendingLiveSaleStock(availableQuantity, pendingClaims),
       availabilityNote: product ? "已同步商品資料庫可售庫存" : "",
-      shortageQuantity: line.orderStatus === "未下單" ? 0 : availableQuantity === null ? null : Math.max(0, line.demandQuantity - availableQuantity),
       buyers: [...buyers.values()],
-      affectedCustomers,
     };
   }).sort((a, b) => a.orderStatus.localeCompare(b.orderStatus, "zh-Hant") || b.demandQuantity - a.demandQuantity || a.productName.localeCompare(b.productName, "zh-Hant"));
 
@@ -206,9 +216,15 @@ export async function GET(request: NextRequest, { params }: Context) {
       .select("id, campaign_id, name, category, specification, promoted_product_id")
       .eq("campaign_id", id);
     if (liveSaleProductError) throw liveSaleProductError;
+    const convertedOrderIds = [...new Set((claims ?? []).map((claim) => claim.converted_order_id).filter((orderId): orderId is string => typeof orderId === "string" && uuidPattern.test(orderId)))];
+    const { data: convertedOrders, error: convertedOrderError } = convertedOrderIds.length
+      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, total, order_items(product_id, product_name, category, quantity)").in("id", convertedOrderIds)
+      : { data: [], error: null };
+    if (convertedOrderError) throw convertedOrderError;
     const productIds = [...new Set([
       ...(items ?? []).map((item) => item.product_id),
       ...(liveSaleProducts ?? []).map((item) => item.promoted_product_id),
+      ...(convertedOrders ?? []).flatMap((order) => order.order_items.map((item) => item.product_id)),
     ].filter((item): item is string => typeof item === "string" && uuidPattern.test(item)))];
     const { data: products, error: productError } = productIds.length
       ? await supabase.from("products").select("id, name, category, specification, available_stock").in("id", productIds)
@@ -222,11 +238,6 @@ export async function GET(request: NextRequest, { params }: Context) {
         .in("product_id", productIds)
       : { data: [], error: null };
     if (allocationError) throw allocationError;
-    const convertedOrderIds = [...new Set((claims ?? []).map((claim) => claim.converted_order_id).filter((orderId): orderId is string => typeof orderId === "string" && uuidPattern.test(orderId)))];
-    const { data: convertedOrders, error: convertedOrderError } = convertedOrderIds.length
-      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, total, order_items(product_id, quantity)").in("id", convertedOrderIds)
-      : { data: [], error: null };
-    if (convertedOrderError) throw convertedOrderError;
     return withRefreshedSession(NextResponse.json(buildCampaignDetail(campaign, claims ?? [], items ?? [], products ?? [], allocations ?? [], convertedOrders ?? [], liveSaleProducts ?? [])), auth.context);
   } catch (error) {
     return NextResponse.json({ message: errorMessage(error, "無法讀取連線檔期內容。") }, { status: 503 });

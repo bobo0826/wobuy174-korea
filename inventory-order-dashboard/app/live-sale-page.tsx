@@ -109,6 +109,7 @@ type Procurement = {
   category: string;
   orderStatus: "已下單" | "未下單";
   demandQuantity: number;
+  pendingShipmentQuantity: number;
   paidQuantity: number;
   unresolvedQuantity: number;
   receivedQuantity: number | null;
@@ -2277,7 +2278,7 @@ function CampaignDetailPage({
               </p>
               <h2 className="mt-1 text-lg font-semibold">商品採購與缺貨統整</h2>
               <p className="mt-1 text-xs text-[#8D877E]">
-                可切換已下單與未下單商品；實際購入的未下單商品第一次登錄到貨時，才會建立正式商品並同步庫存。
+                歷史訂購量保留已出貨的件數；需採與缺貨只計未出貨、未取消的需求。實際購入的未下單商品第一次登錄到貨時，才會建立正式商品並同步庫存。
               </p>
             </div>
             <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
@@ -2350,7 +2351,7 @@ function CampaignDetailPage({
                 ) : <b className="block break-words text-sm">{line.productName}</b>}
                 <small className="block break-words text-xs text-[#8D877E]">{[line.category, line.specification].filter(Boolean).join(" · ") || "待確認商品"}</small>
                 <small className="mt-1 block text-xs text-[#817B72]">
-                  {line.orderStatus} · {line.orderStatus === "已下單" ? `需求 ${line.demandQuantity} · ` : ""}{line.productId
+                  {line.orderStatus} · {line.orderStatus === "已下單" ? `歷史訂購 ${line.demandQuantity} · 待出貨 ${line.pendingShipmentQuantity} · ` : ""}{line.productId
                     ? `可售 ${line.availableQuantity ?? "—"} · ${line.purchaseQuantity === null ? "待核對" : line.purchaseQuantity ? `需採 ${line.purchaseQuantity}` : "供應足夠"}`
                     : "尚未建立正式庫存"}
                 </small>
@@ -2365,7 +2366,7 @@ function CampaignDetailPage({
             <thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]">
               <tr>
                 <th className="px-5 py-3">商品／規格</th>
-                <th className="px-3 py-3">喊單需求</th>
+                <th className="px-3 py-3">歷史訂購／待出貨</th>
                 <th className="px-3 py-3">到貨累計</th>
                 <th className="px-3 py-3">商品資料庫可售庫存</th>
                 <th className="px-3 py-3">需採購</th>
@@ -2399,7 +2400,8 @@ function CampaignDetailPage({
                       <ProcurementBuyers buyers={line.buyers} />
                     </td>
                     <td className="px-3 py-4 font-semibold">
-                      {line.demandQuantity}
+                      <span className="block">歷史訂購 {line.demandQuantity}</span>
+                      <small className="block text-xs font-normal text-[#817B72]">待出貨 {line.pendingShipmentQuantity}</small>
                     </td>
                     <td className="px-3 py-4">{renderReceiptInput(line)}</td>
                     <td className="px-3 py-4">
