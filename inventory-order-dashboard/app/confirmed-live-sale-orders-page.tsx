@@ -1,22 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { confirmedOrderFilters, isUnshippedOrder } from "@/lib/confirmed-live-sale-order-status";
-
-type NotificationStatus = "未通知" | "已通知";
-type DisplayStatus = NotificationStatus | "已出貨";
-type OrderStatus = "預購中" | "未出貨" | "已出貨" | "已取消";
+import { confirmedOrderFilters } from "@/lib/confirmed-live-sale-order-status";
+import { isOpenOrder, type BulkOrderTarget, type OrderStatus } from "@/lib/order-status";
+import { OrderBulkControls, planBulkOrderChange, saveBulkOrderChange } from "./order-bulk-controls";
 
 type ConfirmedLiveSaleOrder = {
   id: string;
   claim_number: string;
   customer_name: string;
   line_name: string;
-  notification_status: NotificationStatus;
   claim_total: number;
   created_at: string;
   campaign: { id: string; name: string; campaign_code: string } | null;
-  display_status: DisplayStatus;
   order: {
     id: string;
     order_number: string;
@@ -47,11 +43,7 @@ function Pill({ children, tone }: { children: React.ReactNode; tone: "green" | "
 }
 
 function orderTone(status: OrderStatus) {
-  return status === "預購中" ? "orange" : status === "未出貨" ? "blue" : status === "已出貨" ? "green" : "stone";
-}
-
-function confirmedTone(status: DisplayStatus) {
-  return status === "未通知" ? "orange" : status === "已通知" ? "blue" : "green";
+  return status === "預購中" ? "orange" : status === "未出貨" ? "blue" : status === "已備貨" || status === "已出貨" ? "green" : "stone";
 }
 
 export function ConfirmedLiveSaleOrdersPage() {
@@ -69,7 +61,6 @@ export function ConfirmedLiveSaleOrdersPage() {
   const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 50, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [bulkSaving, setBulkSaving] = useState(false);
-  const [notificationStatus, setNotificationStatus] = useState<NotificationStatus>("未通知");
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -122,7 +113,8 @@ export function ConfirmedLiveSaleOrdersPage() {
 
   const selectedOrders = useMemo(() => orders.filter((item) => selectedIds.includes(item.id)), [orders, selectedIds]);
   const printableOrders = selectedOrders.filter((item) => item.order.status !== "已取消");
-  const shippableOrders = selectedOrders.filter((item) => isUnshippedOrder(item.order.status));
+  const shippableOrders = selectedOrders.filter((item) => isOpenOrder(item.order.status));
+  const archived = selectedCampaign?.status === "已封存";
   const allVisibleSelected = Boolean(orders.length) && orders.every((item) => selectedIds.includes(item.id));
 
   const toggleOrder = (id: string) => {
@@ -160,7 +152,7 @@ export function ConfirmedLiveSaleOrdersPage() {
         item.order.total,
         item.order.payment_method,
         item.order.reconciliation_status,
-        item.display_status,
+        item.order.status,
         item.order.delivery_method,
       ]),
     ];
@@ -173,53 +165,22 @@ export function ConfirmedLiveSaleOrdersPage() {
     URL.revokeObjectURL(url);
   };
 
-  const applyBulkStatus = async (nextStatus: DisplayStatus) => {
-    if (bulkSaving || loading || loadError) return;
-    if (!selectedOrders.length) {
-      setError("請先勾選要修改的已結單訂單。 ");
-      return;
-    }
-    const ship = nextStatus === "已出貨";
-    const targets = ship ? shippableOrders : selectedOrders;
-    if (!targets.length) {
-      setError("選取的訂單皆已出貨或已取消，沒有可出貨的訂單。 ");
-      return;
-    }
-    const skipped = selectedOrders.length - targets.length;
-    const message = ship
-      ? `確認將 ${targets.length} 筆訂單標記為已出貨？系統會逐筆扣除庫存。${skipped ? `\n已出貨或已取消的 ${skipped} 筆訂單會略過。` : ""}`
-      : `確認將 ${targets.length} 筆已結單訂單改為「${nextStatus}」？`;
-    if (!window.confirm(message)) return;
-
+  const applyBulkStatus = async (nextStatus: BulkOrderTarget) => {
+    if (bulkSaving || loading || loadError || archived) return;
+    const { eligible, skipped, prompt } = planBulkOrderChange(selectedOrders.map((item) => item.order), nextStatus);
+    if (!eligible.length || !window.confirm(prompt)) return;
     setBulkSaving(true);
     setError("");
     setNotice("");
-    const failures: string[] = [];
-    for (const item of targets) {
-      try {
-        const response = ship
-          ? await fetch(`/api/orders/${item.order.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "complete" }),
-          })
-          : await fetch(`/api/live-sale/claims/${item.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "setNotification", notificationStatus: nextStatus }),
-          });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message ?? "更新失敗。 ");
-      } catch (reason) {
-        failures.push(`${item.order.order_number}：${reason instanceof Error ? reason.message : "更新失敗。"}`);
-      }
+    try {
+      const result = await saveBulkOrderChange(eligible, nextStatus, skipped);
+      setSelectedIds(selectedOrders.filter((item) => result.failedIds.includes(item.order.id)).map((item) => item.id));
+      if (result.succeeded) { setPage(1); setReloadKey((value) => value + 1); }
+      setError(result.error);
+      setNotice(result.notice);
+    } finally {
+      setBulkSaving(false);
     }
-    setSelectedIds([]);
-    setReloadKey((value) => value + 1);
-    setBulkSaving(false);
-    const succeeded = targets.length - failures.length;
-    if (failures.length) setError(`已更新 ${succeeded} 筆，${failures.length} 筆未完成：${failures.join("；")}`);
-    else setNotice(`已更新 ${succeeded} 筆已結單訂單為「${nextStatus}」。${skipped ? `已略過 ${skipped} 筆。` : ""}`);
   };
 
   const openOrder = (orderId: string) => {
@@ -227,6 +188,7 @@ export function ConfirmedLiveSaleOrdersPage() {
   };
 
   const deleteOrders = async (targets: ConfirmedLiveSaleOrder[]) => {
+    if (archived || bulkSaving) return;
     const deletable = targets.filter((item) => item.order.status !== "已出貨");
     if (!deletable.length) {
       setError("已出貨訂單已扣除庫存，無法直接刪除；請以庫存調整方式修正。");
@@ -264,7 +226,7 @@ export function ConfirmedLiveSaleOrdersPage() {
           <a href="/?view=orders" className="text-sm font-semibold text-[#5E7665]">← 返回訂單管理</a>
           <p className="mt-5 text-[11px] font-bold tracking-[.18em] text-[#A09A90]">LIVE SALE ORDERS</p>
           <h1 className="mt-2 text-[29px] font-semibold tracking-[-.055em]">已結單訂單管理</h1>
-          <p className="mt-2 text-sm text-[#7B766E]">每次只顯示一個連線檔期的已結單訂單；可批量列印、匯出、更新通知／出貨狀況或刪除未出貨訂單。</p>
+          <p className="mt-2 text-sm text-[#7B766E]">每次顯示一個檔期；可勾選後批量調整訂單或付款狀態、列印及匯出。</p>
         </div>
         <a href={campaignHref} className="inline-flex h-11 items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-4 text-sm font-semibold text-[#5E7665]">連線檔期</a>
       </div>
@@ -294,7 +256,7 @@ export function ConfirmedLiveSaleOrdersPage() {
           </div>
           <div role="group" aria-label="篩選訂單狀況" className="flex flex-wrap gap-2">
             {confirmedOrderFilters.map((item) => (
-              <button key={item} type="button" aria-pressed={status === item} onClick={() => setStatus(item)} className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>
+              <button key={item} type="button" aria-pressed={status === item} onClick={() => { setStatus(item); setPage(1); }} className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>
                 {item}
               </button>
             ))}
@@ -302,18 +264,18 @@ export function ConfirmedLiveSaleOrdersPage() {
           <div className="space-y-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-semibold text-[#4B5F50]" id="bulk-shipment-selection">
-                {bulkSaving ? "處理中…" : selectedOrders.length ? `已選取 ${selectedOrders.length} 筆，可出貨 ${shippableOrders.length} 筆` : "勾選訂單後可批量出貨"}
+                {bulkSaving ? "處理中…" : archived ? "已封存檔期僅供查閱" : selectedOrders.length ? `已選取 ${selectedOrders.length} 筆，可出貨 ${shippableOrders.length} 筆` : "勾選訂單後可批量調整"}
               </p>
-              <button type="button" onClick={() => { void applyBulkStatus("已出貨"); }} disabled={!shippableOrders.length || bulkSaving || loading || Boolean(loadError)} aria-describedby="bulk-shipment-selection" className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-xl bg-[#48664F] px-3 text-sm font-semibold text-white hover:bg-[#3E5945] disabled:cursor-not-allowed disabled:opacity-45">批量已出貨</button>
+              <button type="button" onClick={() => { void applyBulkStatus("已出貨"); }} disabled={!shippableOrders.length || bulkSaving || loading || Boolean(loadError) || archived} aria-describedby="bulk-shipment-selection" className="inline-flex h-10 items-center justify-center whitespace-nowrap rounded-xl bg-[#48664F] px-3 text-sm font-semibold text-white hover:bg-[#3E5945] disabled:cursor-not-allowed disabled:opacity-45">批量已出貨</button>
             </div>
+            <label className="flex items-center gap-2 text-xs font-semibold md:hidden">
+              <input type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={loading || bulkSaving || !orders.length} /> 全選本頁
+            </label>
             {selectedOrders.length > 0 && <div className="flex flex-wrap gap-2 border-t border-[#D9E4DE] pt-3">
               <button onClick={printSelected} disabled={!printableOrders.length || bulkSaving} className={outlineButton}>批量列印出貨單</button>
               <button onClick={exportSelected} disabled={bulkSaving} className={outlineButton}>批量匯出訂單</button>
-              <div className="flex flex-wrap gap-2">
-                <select aria-label="通知狀態" value={notificationStatus} onChange={(event) => setNotificationStatus(event.target.value as NotificationStatus)} disabled={bulkSaving} className="h-10 rounded-xl border border-[#DED9D1] bg-white px-3 text-sm font-semibold text-[#5E7665] disabled:opacity-45"><option>未通知</option><option>已通知</option></select>
-                <button onClick={() => { void applyBulkStatus(notificationStatus); }} disabled={bulkSaving || loading || Boolean(loadError)} className={outlineButton}>修改通知狀態</button>
-              </div>
-              <button onClick={() => { void deleteOrders(selectedOrders); }} disabled={bulkSaving} className="inline-flex h-10 items-center justify-center rounded-xl border border-[#F0D6C2] bg-white px-3 text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除未出貨訂單</button>
+              <OrderBulkControls orders={selectedOrders.map((item) => item.order)} disabled={bulkSaving || loading || Boolean(loadError) || archived} onApply={(target) => { void applyBulkStatus(target); }} />
+              <button onClick={() => { void deleteOrders(selectedOrders); }} disabled={bulkSaving || archived} className="inline-flex h-10 items-center justify-center rounded-xl border border-[#F0D6C2] bg-white px-3 text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除未出貨訂單</button>
               <button onClick={() => setSelectedIds([])} disabled={bulkSaving} className="h-10 px-2 text-sm font-semibold text-[#5E7665]">取消選取</button>
             </div>}
           </div>
@@ -330,8 +292,8 @@ export function ConfirmedLiveSaleOrdersPage() {
                 <span className="shrink-0 text-xs font-medium text-[#A09A90]">{item.order.order_date.slice(5).replace("-", "/")}</span>
                 <span className="min-w-0 truncate text-[15px] font-extrabold leading-none text-[#403C36]">{item.customer_name || "未指定"}</span>
                 <b aria-label="訂單金額" className="justify-self-end whitespace-nowrap text-sm text-[#403C36]">{currency(item.order.total || item.claim_total)}</b>
-                <span className="flex justify-self-end gap-1" aria-label={`訂單狀況 ${item.display_status}；付款狀態 ${item.order.reconciliation_status}`}>
-                  <Pill tone={confirmedTone(item.display_status)}>{item.display_status}</Pill>
+                <span className="flex justify-self-end gap-1" aria-label={`訂單狀態 ${item.order.status}；付款狀態 ${item.order.reconciliation_status}`}>
+                  <Pill tone={orderTone(item.order.status)}>{item.order.status}</Pill>
                   <Pill tone={item.order.reconciliation_status === "已付款" ? "green" : "orange"}>{item.order.reconciliation_status}</Pill>
                 </span>
               </article>
@@ -340,7 +302,7 @@ export function ConfirmedLiveSaleOrdersPage() {
             <p className="px-5 py-10 text-center text-[#8D877E]">找不到符合條件的已結單訂單。</p>
           )}
         </div>
-        <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[1250px] text-left text-sm"><thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]"><tr><th className="w-12 px-4 py-3"><input aria-label="選取全部目前列表已結單訂單" type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} /></th><th className="px-3 py-3">一般訂單編號</th><th className="px-3 py-3">檔期</th><th className="px-3 py-3">訂單日期</th><th className="px-3 py-3">客戶</th><th className="px-3 py-3">商品</th><th className="px-3 py-3">總金額</th><th className="px-3 py-3">付款方式</th><th className="px-3 py-3">付款狀態</th><th className="px-3 py-3">訂單狀況</th><th className="px-3 py-3">一般訂單狀態</th><th className="px-6 py-3 text-right">操作</th></tr></thead><tbody className="divide-y divide-[#F0EDE8]">{loading ? <tr><td colSpan={12} className="px-6 py-10 text-center text-[#8D877E]">載入已結單訂單中…</td></tr> : orders.length ? orders.map((item) => <tr key={item.id} onClick={() => openOrder(item.order.id)} className="cursor-pointer hover:bg-[#FCFBF9]"><td className="px-4 py-4"><input aria-label={`選取訂單 ${item.order.order_number}`} type="checkbox" checked={selectedIds.includes(item.id)} onClick={(event) => event.stopPropagation()} onChange={() => toggleOrder(item.id)} /></td><td className="px-3 py-4 font-semibold">{item.order.order_number}<small className="mt-1 block text-xs font-normal text-[#938D84]">喊單 {item.claim_number}</small></td><td className="px-3 py-4"><p className="font-medium">{item.campaign?.name ?? "—"}</p><small className="mt-1 block text-xs text-[#938D84]">{item.campaign?.campaign_code ?? ""}</small></td><td className="px-3 py-4 text-[#777168]">{item.order.order_date}</td><td className="px-3 py-4"><p>{item.customer_name || "未指定"}</p>{item.line_name && <small className="mt-1 block text-xs text-[#938D84]">{item.line_name}</small>}</td><td className="px-3 py-4">{item.order.order_items.reduce((sum, line) => sum + line.quantity, 0)} 件</td><td className="px-3 py-4 font-medium">{currency(item.order.total || item.claim_total)}</td><td className="px-3 py-4 text-[#625D55]">{item.order.payment_method}</td><td className="px-3 py-4"><Pill tone={item.order.reconciliation_status === "已付款" ? "green" : "orange"}>{item.order.reconciliation_status}</Pill></td><td className="px-3 py-4"><Pill tone={confirmedTone(item.display_status)}>{item.display_status}</Pill></td><td className="px-3 py-4"><Pill tone={orderTone(item.order.status)}>{item.order.status}</Pill></td><td className="px-6 py-4 text-right"><div className="flex justify-end gap-3"><button onClick={(event) => { event.stopPropagation(); openOrder(item.order.id); }} className="text-sm font-semibold text-[#5E7665]">查看／修改</button>{item.order.status !== "已出貨" && <button onClick={(event) => { event.stopPropagation(); void deleteOrders([item]); }} disabled={bulkSaving} className="text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除</button>}</div></td></tr>) : <tr><td colSpan={12} className="px-6 py-10 text-center text-[#8D877E]">找不到符合條件的已結單訂單。</td></tr>}</tbody></table></div>
+        <div className="hidden overflow-x-auto md:block"><table className="w-full min-w-[1140px] text-left text-sm"><thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]"><tr><th className="w-12 px-4 py-3"><input aria-label="選取全部目前列表已結單訂單" type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} /></th><th className="px-3 py-3">一般訂單編號</th><th className="px-3 py-3">檔期</th><th className="px-3 py-3">訂單日期</th><th className="px-3 py-3">客戶</th><th className="px-3 py-3">商品</th><th className="px-3 py-3">總金額</th><th className="px-3 py-3">付款方式</th><th className="px-3 py-3">付款狀態</th><th className="px-3 py-3">一般訂單狀態</th><th className="px-6 py-3 text-right">操作</th></tr></thead><tbody className="divide-y divide-[#F0EDE8]">{loading ? <tr><td colSpan={11} className="px-6 py-10 text-center text-[#8D877E]">載入已結單訂單中…</td></tr> : orders.length ? orders.map((item) => <tr key={item.id} onClick={() => openOrder(item.order.id)} className="cursor-pointer hover:bg-[#FCFBF9]"><td className="px-4 py-4"><input aria-label={`選取訂單 ${item.order.order_number}`} type="checkbox" checked={selectedIds.includes(item.id)} onClick={(event) => event.stopPropagation()} onChange={() => toggleOrder(item.id)} /></td><td className="px-3 py-4 font-semibold">{item.order.order_number}<small className="mt-1 block text-xs font-normal text-[#938D84]">喊單 {item.claim_number}</small></td><td className="px-3 py-4"><p className="font-medium">{item.campaign?.name ?? "—"}</p><small className="mt-1 block text-xs text-[#938D84]">{item.campaign?.campaign_code ?? ""}</small></td><td className="px-3 py-4 text-[#777168]">{item.order.order_date}</td><td className="px-3 py-4"><p>{item.customer_name || "未指定"}</p>{item.line_name && <small className="mt-1 block text-xs text-[#938D84]">{item.line_name}</small>}</td><td className="px-3 py-4">{item.order.order_items.reduce((sum, line) => sum + line.quantity, 0)} 件</td><td className="px-3 py-4 font-medium">{currency(item.order.total || item.claim_total)}</td><td className="px-3 py-4 text-[#625D55]">{item.order.payment_method}</td><td className="px-3 py-4"><Pill tone={item.order.reconciliation_status === "已付款" ? "green" : "orange"}>{item.order.reconciliation_status}</Pill></td><td className="px-3 py-4"><Pill tone={orderTone(item.order.status)}>{item.order.status}</Pill></td><td className="px-6 py-4 text-right"><div className="flex justify-end gap-3"><button onClick={(event) => { event.stopPropagation(); openOrder(item.order.id); }} className="text-sm font-semibold text-[#5E7665]">查看／修改</button>{item.order.status !== "已出貨" && <button onClick={(event) => { event.stopPropagation(); void deleteOrders([item]); }} disabled={bulkSaving} className="text-sm font-semibold text-[#A35F37] disabled:opacity-45">刪除</button>}</div></td></tr>) : <tr><td colSpan={11} className="px-6 py-10 text-center text-[#8D877E]">找不到符合條件的已結單訂單。</td></tr>}</tbody></table></div>
         <div className="flex items-center justify-between gap-3 border-t border-[#F0EDE8] px-5 py-4 text-sm"><span className="text-[#807A71]">第 {pagination.page}／{pagination.totalPages} 頁</span><div className="flex gap-2"><button onClick={() => setPage((current) => Math.max(1, current - 1))} disabled={loading || pagination.page <= 1} className={outlineButton}>上一頁</button><button onClick={() => setPage((current) => Math.min(pagination.totalPages, current + 1))} disabled={loading || pagination.page >= pagination.totalPages} className={outlineButton}>下一頁</button></div></div>
       </section>
     </div>

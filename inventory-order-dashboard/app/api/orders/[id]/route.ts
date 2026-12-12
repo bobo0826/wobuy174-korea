@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { isOrderPaymentStatus, isOrderStatus } from "@/lib/order-status";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +12,6 @@ type UpdateOrderInput = { action?: unknown; orderNumber?: unknown; customerId?: 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const orderNumberPattern = /^\d{8}\d{3,}$/;
-const statuses = ["預購中", "未出貨", "已出貨", "已取消"];
 const orderMethods = ["社群下單", "員工下單"];
 const paymentMethods = ["銀行轉帳", "信用卡", "現金", "貨到付款"];
 const paymentStatuses = ["未付款", "已付款"];
@@ -25,7 +25,7 @@ function validateUpdate(input: UpdateOrderInput) {
   if (!orderNumberPattern.test(orderNumber)) return { error: "訂單編號須為日期加上至少三位流水號。" };
   if (!uuidPattern.test(customerId)) return { error: "請選擇客戶。" };
   if (!datePattern.test(orderDate)) return { error: "訂單日期格式不正確。" };
-  if (!statuses.includes(status) || status === "已出貨") return { error: "訂單狀態不正確；出貨請使用扣除庫存按鈕。" };
+  if (!isOrderStatus(status) || status === "已出貨") return { error: "訂單狀態不正確；出貨請使用扣除庫存按鈕。" };
   if (!orderMethods.includes(orderMethod)) return { error: "請選擇下單方式。" };
   if (!paymentMethods.includes(paymentMethod) || !paymentStatuses.includes(paymentStatus) || !deliveryMethods.includes(deliveryMethod)) return { error: "付款或配送資料不正確。" };
   if (input.deliveryFee !== undefined && deliveryFee === null) return { error: "運費必須為零或正整數。" };
@@ -36,26 +36,12 @@ function validateUpdate(input: UpdateOrderInput) {
   return { payload: { orderNumber, customerId, orderDate, status, orderMethod, paymentMethod, paymentStatus, deliveryMethod, deliveryFee, note, items: items as Array<{ productId: string; unitPrice: number; quantity: number }> } };
 }
 
-async function completeOrder(id: string) {
+async function applyOrderStatusChange(id: string, field: "shipping" | "payment", target: string, performedBy: string) {
   const supabase = getSupabaseAdmin();
-  const { data: order, error: orderError } = await supabase.from("orders").select("id, status").eq("id", id).single();
-  if (orderError || !order) throw new Error("找不到訂單。");
-  if (order.status === "已出貨") throw new Error("此訂單已完成扣庫存。");
-  if (order.status === "已取消") throw new Error("已取消的訂單無法扣除庫存。");
-  const { data: items, error: itemsError } = await supabase.from("order_items").select("product_id, product_name, quantity").eq("order_id", id);
-  if (itemsError) throw itemsError;
-  const quantities = new Map<string, { name: string; quantity: number }>();
-  for (const item of items ?? []) { if (!item.product_id) continue; const previous = quantities.get(item.product_id); quantities.set(item.product_id, { name: item.product_name, quantity: (previous?.quantity ?? 0) + item.quantity }); }
-  const ids = [...quantities.keys()];
-  const { data: products, error: productsError } = ids.length ? await supabase.from("products").select("id, available_stock").in("id", ids) : { data: [], error: null };
-  if (productsError) throw productsError;
-  const stocks = new Map((products ?? []).map((product) => [product.id, product.available_stock]));
-  for (const [productId, item] of quantities) { const available = stocks.get(productId); if (available === undefined || available < item.quantity) throw new Error(`${item.name} 的可售庫存不足，無法扣庫存。`); }
-  for (const [productId, item] of quantities) { const { error } = await supabase.from("products").update({ available_stock: (stocks.get(productId) ?? 0) - item.quantity, updated_at: new Date().toISOString() }).eq("id", productId); if (error) throw error; }
-  if (ids.length) { const { error } = await supabase.from("inventory_adjustments").insert(ids.map((productId) => ({ product_id: productId, quantity_change: -(quantities.get(productId)?.quantity ?? 0), reason: "訂單完成扣庫存", note: `訂單 ${id}` }))); if (error) throw error; }
-  const { data, error } = await supabase.from("orders").update({ status: "已出貨", updated_at: new Date().toISOString() }).eq("id", id).select(orderSelect).single();
-  if (error) throw error;
-  return data;
+  const { error: changeError } = await supabase.rpc("apply_order_status_change", {
+    p_order_id: id, p_field: field, p_target: target, p_performed_by: performedBy,
+  });
+  if (changeError) throw new Error(changeError.message);
 }
 
 async function markOrderArrived(id: string) {
@@ -163,7 +149,40 @@ export async function GET(request: NextRequest, { params }: Context) {
 }
 
 export async function PATCH(request: NextRequest, { params }: Context) {
-  try { const auth = await requireSignedIn(request); if (!auth.context) return auth.response!; const { id } = await params; if (!uuidPattern.test(id)) return NextResponse.json({ message: "訂單資料不正確。" }, { status: 400 }); const body = await request.json() as UpdateOrderInput; if (body.action === "complete") return withRefreshedSession(NextResponse.json({ order: await completeOrder(id) }), auth.context); if (body.action === "arrive") return withRefreshedSession(NextResponse.json({ order: await markOrderArrived(id) }), auth.context); if (body.action === "update") return withRefreshedSession(NextResponse.json({ order: await updateOrder(id, body) }), auth.context); if (body.action === "updatePayment") return withRefreshedSession(NextResponse.json({ order: await updateShippedOrderPayment(id, body) }), auth.context); if (body.action === "restore") return withRefreshedSession(NextResponse.json({ order: await restoreCancelledOrder(id) }), auth.context); return NextResponse.json({ message: "不支援的訂單操作。" }, { status: 400 }); } catch (error) { return NextResponse.json({ message: error instanceof Error ? error.message : "無法更新訂單。" }, { status: 500 }); }
+  try {
+    const auth = await requireSignedIn(request);
+    if (!auth.context) return auth.response!;
+    const { id } = await params;
+    if (!uuidPattern.test(id)) return NextResponse.json({ message: "訂單資料不正確。" }, { status: 400 });
+    const body = await request.json() as UpdateOrderInput;
+    const reply = (order: unknown) => withRefreshedSession(NextResponse.json({ order }), auth.context!);
+    const performedBy = auth.context.profile.displayName;
+    if (body.action === "complete") {
+      await applyOrderStatusChange(id, "shipping", "已出貨", performedBy);
+      const { data, error } = await getSupabaseAdmin().from("orders").select(orderSelect).eq("id", id).single();
+      if (error) throw new Error(error.message);
+      return reply(data);
+    }
+    if (body.action === "setStatus") {
+      const status = text(body.status);
+      if (!isOrderStatus(status)) return NextResponse.json({ message: "訂單狀態不正確。" }, { status: 400 });
+      await applyOrderStatusChange(id, "shipping", status, performedBy);
+      return withRefreshedSession(NextResponse.json({ ok: true }), auth.context);
+    }
+    if (body.action === "setPaymentStatus") {
+      const status = text(body.paymentStatus);
+      if (!isOrderPaymentStatus(status)) return NextResponse.json({ message: "付款狀態不正確。" }, { status: 400 });
+      await applyOrderStatusChange(id, "payment", status, performedBy);
+      return withRefreshedSession(NextResponse.json({ ok: true }), auth.context);
+    }
+    if (body.action === "arrive") return reply(await markOrderArrived(id));
+    if (body.action === "update") return reply(await updateOrder(id, body));
+    if (body.action === "updatePayment") return reply(await updateShippedOrderPayment(id, body));
+    if (body.action === "restore") return reply(await restoreCancelledOrder(id));
+    return NextResponse.json({ message: "不支援的訂單操作。" }, { status: 400 });
+  } catch (error) {
+    return NextResponse.json({ message: error instanceof Error ? error.message : "無法更新訂單。" }, { status: 500 });
+  }
 }
 
 export async function DELETE(request: NextRequest, { params }: Context) {

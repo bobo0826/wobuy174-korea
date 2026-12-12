@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { allocateLiveSaleStock, type ItemShortage } from "@/lib/live-sale-availability";
+import type { OrderStatus } from "@/lib/order-status";
 import { getLiveSaleShipping, liveSaleShippingRule } from "@/lib/live-sale-shipping";
 import LiveSaleConfirmationSlip from "./live-sale-confirmation-slip";
 
@@ -58,7 +59,7 @@ type ClaimItem = {
 type ConvertedOrder = {
   id: string;
   order_number: string;
-  status: "預購中" | "未出貨" | "已出貨" | "已取消";
+  status: OrderStatus;
   payment_method: string;
   reconciliation_status: string;
   delivery_method: string;

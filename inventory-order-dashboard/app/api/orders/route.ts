@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { isOrderStatus } from "@/lib/order-status";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +31,6 @@ type CreateOrderInput = {
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const orderNumberPattern = /^\d{8}\d{3,}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-const orderStatuses = ["預購中", "未出貨", "已出貨", "已取消"];
 const orderMethods = ["社群下單", "員工下單"];
 const paymentMethods = ["銀行轉帳", "信用卡", "現金", "貨到付款"];
 const reconciliationStatuses = ["未付款", "已付款"];
@@ -88,7 +88,7 @@ function validateOrder(input: CreateOrderInput) {
 
   if (!datePattern.test(orderDate)) return { error: "訂單日期格式不正確。" };
   if (orderNumber && !orderNumberPattern.test(orderNumber)) return { error: "訂單編號須為日期加上至少三位流水號，例如 20260730001。" };
-  if (!orderStatuses.includes(status)) return { error: "訂單狀態不正確。" };
+  if (!isOrderStatus(status) || status === "已出貨") return { error: "訂單狀態不正確；請建立訂單後再執行出貨扣庫存。" };
   if (!orderMethods.includes(orderMethod)) return { error: "請選擇下單方式。" };
   if (!paymentMethods.includes(paymentMethod)) return { error: "付款方式不正確。" };
   if (!reconciliationStatuses.includes(reconciliationStatus)) return { error: "付款狀態不正確。" };
@@ -165,7 +165,7 @@ export async function GET(request: NextRequest) {
     if (startDate && endDate && startDate > endDate) return NextResponse.json({ message: "結束日期不可早於起始日期。" }, { status: 400 });
     if (includeId && !uuidPattern.test(includeId)) return NextResponse.json({ message: "訂單資料不正確。" }, { status: 400 });
     if (queryText.length > 80) return NextResponse.json({ message: "搜尋關鍵字不可超過 80 個字。" }, { status: 400 });
-    if (status && status !== "未付款" && !orderStatuses.includes(status)) return NextResponse.json({ message: "訂單狀態不正確。" }, { status: 400 });
+    if (status && status !== "未付款" && !isOrderStatus(status)) return NextResponse.json({ message: "訂單狀態不正確。" }, { status: 400 });
     const supabase = getSupabaseAdmin();
     // Converted live-sale claims are marked at write time.  Filtering by this
     // indexed column avoids reading every historical claim for each page load.

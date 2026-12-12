@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { isOpenOrder, orderStatuses, type BulkOrderTarget, type OrderStatus } from "@/lib/order-status";
 import { OrderEditor } from "./order-editor-v3";
+import { OrderBulkControls, planBulkOrderChange, saveBulkOrderChange } from "./order-bulk-controls";
 
 type Tone = "green" | "orange" | "blue" | "stone";
 type Customer = { id: string; name: string; line_name: string; phone: string; address: string };
@@ -19,7 +21,7 @@ export type StoredOrder = {
   id: string;
   order_number: string;
   order_date: string;
-  status: "預購中" | "未出貨" | "已出貨" | "已取消";
+  status: OrderStatus;
   order_method: string;
   payment_method: string;
   reconciliation_status: string;
@@ -29,7 +31,7 @@ export type StoredOrder = {
   customers: Customer | null;
   order_items: StoredItem[];
 };
-type BulkAction = "arrive" | "complete";
+const filters = ["全部", ...orderStatuses, "未付款"] as const;
 
 const currency = (value: number) => `NT$ ${value.toLocaleString("zh-TW")}`;
 const tones: Record<Tone, string> = {
@@ -38,7 +40,7 @@ const tones: Record<Tone, string> = {
   blue: "bg-[#E5EEF2] text-[#4B6D79]",
   stone: "bg-[#F0EDE8] text-[#6F6960]",
 };
-const toneFor = (status: StoredOrder["status"]): Tone => status === "預購中" ? "orange" : status === "未出貨" ? "blue" : status === "已出貨" ? "green" : "stone";
+const toneFor = (status: StoredOrder["status"]): Tone => status === "預購中" ? "orange" : status === "未出貨" ? "blue" : status === "已備貨" || status === "已出貨" ? "green" : "stone";
 const outlineButton = "inline-flex h-10 items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-3 text-sm font-semibold text-[#5E7665] disabled:cursor-not-allowed disabled:opacity-45";
 
 function Pill({ children, tone }: { children: React.ReactNode; tone: Tone }) {
@@ -150,7 +152,8 @@ export function OrdersV2({ created, go, goLiveSale, onInventoryChanged, initialQ
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 50, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
-  const [bulkSaving, setBulkSaving] = useState<BulkAction | null>(null);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -197,7 +200,7 @@ export function OrdersV2({ created, go, goLiveSale, onInventoryChanged, initialQ
       }
     })();
     return () => { active = false; };
-  }, [created, debouncedQuery, endDate, initialOrderId, page, startDate, status]);
+  }, [created, debouncedQuery, endDate, initialOrderId, page, reloadKey, startDate, status]);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -211,8 +214,7 @@ export function OrdersV2({ created, go, goLiveSale, onInventoryChanged, initialQ
   }), [initialOrderId, orders]);
   const selectedOrders = useMemo(() => orders.filter((order) => selectedIds.includes(order.id)), [orders, selectedIds]);
   const printableOrders = selectedOrders.filter((order) => order.status !== "已取消");
-  const arrivalOrders = selectedOrders.filter((order) => order.status === "預購中");
-  const shippableOrders = selectedOrders.filter((order) => order.status !== "已出貨" && order.status !== "已取消");
+  const shippableOrders = selectedOrders.filter((order) => isOpenOrder(order.status));
   const allVisibleSelected = Boolean(visible.length) && visible.every((order) => selectedIds.includes(order.id));
 
   const toggleOrder = (id: string) => setSelectedIds((current) => current.includes(id) ? current.filter((currentId) => currentId !== id) : [...current, id]);
@@ -228,40 +230,26 @@ export function OrdersV2({ created, go, goLiveSale, onInventoryChanged, initialQ
     window.open(`/shipping-slip?${search.toString()}`, "_blank", "noopener,noreferrer");
   };
 
-  const runBulkAction = async (action: BulkAction) => {
-    const targets = action === "arrive" ? arrivalOrders : shippableOrders;
-    if (!targets.length) {
-      setError(action === "arrive" ? "請選擇預購中的訂單標記到貨。" : "請選擇尚未出貨且未取消的訂單。");
-      return;
-    }
-    const message = action === "arrive"
-      ? `確認將 ${targets.length} 筆預購訂單標記為已到貨？訂單會改為「未出貨」，不會扣除庫存。`
-      : `確認將 ${targets.length} 筆訂單批量設為已出貨？系統會逐筆扣除庫存，若其中商品庫存不足，該筆訂單會保留原狀。`;
-    if (!window.confirm(message)) return;
-
-    setBulkSaving(action);
+  const runBulkAction = async (target: BulkOrderTarget) => {
+    if (bulkSaving || loading) return;
+    const { eligible, skipped, prompt } = planBulkOrderChange(selectedOrders, target);
+    if (!eligible.length || !window.confirm(prompt)) return;
+    setBulkSaving(true);
     setError("");
     setNotice("");
-    const updates = new Map<string, StoredOrder>();
-    const failures: string[] = [];
-    for (const order of targets) {
-      try {
-        const response = await fetch(`/api/orders/${order.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message ?? "操作失敗。");
-        updates.set(order.id, result.order as StoredOrder);
-      } catch (reason) {
-        failures.push(`${order.order_number}：${reason instanceof Error ? reason.message : "操作失敗。"}`);
+    try {
+      const result = await saveBulkOrderChange(eligible, target, skipped);
+      setSelectedIds(result.failedIds);
+      setError(result.error);
+      setNotice(result.notice);
+      if (result.succeeded) {
+        setPage(1);
+        setReloadKey((value) => value + 1);
+        if (target === "已出貨") await onInventoryChanged().catch(() => undefined);
       }
+    } finally {
+      setBulkSaving(false);
     }
-    if (updates.size) {
-      setOrders((current) => current.map((order) => updates.get(order.id) ?? order));
-      setSelectedIds([]);
-      if (action === "complete") await onInventoryChanged().catch(() => undefined);
-      setNotice(action === "arrive" ? `已將 ${updates.size} 筆訂單標記為已到貨（未出貨）。` : `已將 ${updates.size} 筆訂單標記為已出貨並扣除庫存。`);
-    }
-    if (failures.length) setError(`${failures.length} 筆訂單未完成：${failures.join("；")}`);
-    setBulkSaving(null);
   };
 
   if (initialOrderId) {
@@ -277,15 +265,26 @@ export function OrdersV2({ created, go, goLiveSale, onInventoryChanged, initialQ
   if (selected) return <OrderDetail order={selected} back={() => setSelected(null)} onUpdated={(updated) => { updateOrder(updated); setSelected(updated); void onInventoryChanged().catch(() => undefined); }} onDeleted={(id) => { setOrders((current) => current.filter((order) => order.id !== id)); setSelected(null); }} onInventoryChanged={onInventoryChanged} />;
 
   return <>
-    <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-[11px] font-bold tracking-[.18em] text-[#A09A90]">ORDERS</p><h1 className="mt-2 text-[29px] font-semibold tracking-[-.055em]">訂單管理</h1><p className="mt-2 text-sm text-[#7B766E]">可勾選訂單後批量列印、標記到貨或完成出貨；出貨時才會扣除庫存。</p></div><div className="flex flex-wrap gap-2"><button onClick={goLiveSale} className="inline-flex h-11 w-[120px] items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-4 text-sm font-semibold text-[#5E7665]">連線檔期</button><button onClick={() => go("create")} className="inline-flex h-11 w-[120px] items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white">建立訂單</button></div></div>
+    <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-[11px] font-bold tracking-[.18em] text-[#A09A90]">ORDERS</p><h1 className="mt-2 text-[29px] font-semibold tracking-[-.055em]">訂單管理</h1><p className="mt-2 text-sm text-[#7B766E]">可勾選訂單後批量調整訂單或付款狀態；只有出貨時才會扣除庫存。</p></div><div className="flex flex-wrap gap-2"><button onClick={goLiveSale} className="inline-flex h-11 w-[120px] items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-4 text-sm font-semibold text-[#5E7665]">連線檔期</button><button onClick={() => go("create")} className="inline-flex h-11 w-[120px] items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white">建立訂單</button></div></div>
     {error && <p role="alert" className="mb-5 rounded-xl border border-[#F1D4C4] bg-[#FFF7F0] px-4 py-3 text-sm font-semibold text-[#9B562A]">{error}</p>}
     {notice && <p role="status" className="mb-5 rounded-xl border border-[#D9E5DB] bg-[#EEF5EF] px-4 py-3 text-sm font-semibold text-[#477154]">{notice}</p>}
     <section className="overflow-hidden rounded-2xl border border-[#E9E5DF] bg-white">
       <div className="flex flex-col gap-4 border-b border-[#F0EDE8] p-5 sm:p-6">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between"><div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center"><label className="col-span-2 flex h-11 min-w-0 items-center gap-2 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm text-[#928C84] sm:min-w-[220px] sm:max-w-md sm:flex-1">⌕<input value={query} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜尋本頁訂單編號、客戶姓名或商品" /></label><label className="flex h-11 min-w-0 items-center gap-1 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-sm text-[#6D675E] sm:gap-2 sm:px-3">起日<input aria-label="起始日期" type="date" value={startDate} onChange={(event) => { setStartDate(event.target.value); setPage(1); }} className="min-w-0 flex-1 bg-transparent text-sm outline-none" /></label><label className="flex h-11 min-w-0 items-center gap-1 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-sm text-[#6D675E] sm:gap-2 sm:px-3">迄日<input aria-label="結束日期" type="date" value={endDate} onChange={(event) => { setEndDate(event.target.value); setPage(1); }} className="min-w-0 flex-1 bg-transparent text-sm outline-none" /></label>{(startDate || endDate) && <button onClick={() => { setStartDate(""); setEndDate(""); setPage(1); }} className="col-span-2 h-9 justify-self-start px-2 text-sm font-semibold text-[#5E7665] sm:col-auto">清除日期</button>}</div><span className="text-xs text-[#807A71]">本頁 {visible.length} 筆／共 {pagination.total} 筆</span></div>
-        <label className="flex h-10 items-center gap-3 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-semibold text-[#625D55] md:hidden"><span className="shrink-0">訂單篩選</span><select aria-label="訂單狀態篩選" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className="min-w-0 flex-1 bg-transparent text-right outline-none"><option value="全部">全部</option><option value="預購中">預購中</option><option value="未出貨">未出貨</option><option value="已出貨">已出貨</option><option value="已取消">已取消</option><option value="未付款">未付款</option></select></label>
-        <div className="hidden gap-2 overflow-x-auto md:flex">{["全部", "預購中", "未出貨", "已出貨", "已取消", "未付款"].map((item) => <button key={item} onClick={() => { setStatus(item); setPage(1); }} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>{item}</button>)}</div>
-        {selectedOrders.length > 0 && <div className="flex flex-col gap-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm font-semibold text-[#4B5F50]">已選取 {selectedOrders.length} 筆訂單</p><div className="flex flex-wrap gap-2"><button onClick={printSelected} disabled={!printableOrders.length || bulkSaving !== null} className={outlineButton}>批量列印出貨單</button><button onClick={() => { void runBulkAction("arrive"); }} disabled={!arrivalOrders.length || bulkSaving !== null} className={outlineButton}>{bulkSaving === "arrive" ? "標記中…" : "批量標記到貨"}</button><button onClick={() => { void runBulkAction("complete"); }} disabled={!shippableOrders.length || bulkSaving !== null} className="inline-flex h-10 items-center justify-center rounded-xl bg-[#5D7B64] px-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">{bulkSaving === "complete" ? "出貨處理中…" : "批量已出貨"}</button><button onClick={() => setSelectedIds([])} disabled={bulkSaving !== null} className="h-10 px-2 text-sm font-semibold text-[#5E7665]">取消選取</button></div></div>}
+        <label className="flex h-10 items-center gap-3 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-semibold text-[#625D55] md:hidden"><span className="shrink-0">訂單篩選</span><select aria-label="訂單狀態篩選" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }} className="min-w-0 flex-1 bg-transparent text-right outline-none">{filters.map((item) => <option key={item}>{item}</option>)}</select></label>
+        <div className="hidden gap-2 overflow-x-auto md:flex">{filters.map((item) => <button key={item} onClick={() => { setStatus(item); setPage(1); }} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>{item}</button>)}</div>
+        <label className="flex items-center gap-2 text-xs font-semibold md:hidden">
+          <input type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} disabled={loading || bulkSaving || !visible.length} /> 全選本頁
+        </label>
+        {selectedOrders.length > 0 && <div className="flex flex-col gap-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3">
+          <p className="text-sm font-semibold text-[#4B5F50]">{bulkSaving ? "批量更新中…" : `已選取 ${selectedOrders.length} 筆訂單`}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <OrderBulkControls orders={selectedOrders} disabled={bulkSaving || loading} onApply={(target) => { void runBulkAction(target); }} />
+            <button type="button" onClick={() => { void runBulkAction("已出貨"); }} disabled={!shippableOrders.length || bulkSaving || loading} className="inline-flex h-10 items-center justify-center rounded-xl bg-[#5D7B64] px-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45">批量已出貨</button>
+            <button type="button" onClick={printSelected} disabled={!printableOrders.length || bulkSaving || loading} className={outlineButton}>批量列印出貨單</button>
+            <button type="button" onClick={() => setSelectedIds([])} disabled={bulkSaving} className="h-10 px-2 text-sm font-semibold text-[#5E7665]">取消選取</button>
+          </div>
+        </div>}
       </div>
       <div className="divide-y divide-[#F0EDE8] md:hidden">
         {loading ? (

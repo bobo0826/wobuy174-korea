@@ -148,7 +148,7 @@ export async function GET(request: NextRequest) {
       })
       .filter((row): row is NonNullable<typeof row> => Boolean(row))
       .filter((row) => (!startDate || row.order.order_date >= startDate) && (!endDate || row.order.order_date <= endDate))
-      .filter((row) => matchesConfirmedOrderFilter(status, row.order.status, row.display_status))
+      .filter((row) => matchesConfirmedOrderFilter(status, row.order.status, row.display_status, row.order.reconciliation_status))
       .filter((row) => matchesSearch(row, query))
       .sort((left, right) => right.order.order_date.localeCompare(left.order.order_date) || right.created_at.localeCompare(left.created_at));
 

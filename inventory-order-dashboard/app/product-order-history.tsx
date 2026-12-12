@@ -14,13 +14,14 @@ type RelatedOrder = {
   source: "order" | "claim";
 };
 
-const statuses = new Set(["待核對", "待結帳", "已結帳", "已轉訂單", "預購中", "未出貨", "已出貨", "已取消"]);
+const statuses = new Set(["待核對", "待結帳", "已結帳", "已轉訂單", "預購中", "已備貨", "未出貨", "已出貨", "已取消"]);
 const statusLabel: Record<string, string> = {
   待核對: "待核對",
   待結帳: "未結單",
   已結帳: "已結單",
   已轉訂單: "已結單",
   預購中: "預購中",
+  已備貨: "已備貨",
   未出貨: "未出貨",
   已出貨: "已出貨",
   已取消: "已取消",
