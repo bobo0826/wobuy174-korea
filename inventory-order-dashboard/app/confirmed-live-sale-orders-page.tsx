@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { confirmedOrderFilters, isUnshippedOrder } from "@/lib/confirmed-live-sale-order-status";
 
 type NotificationStatus = "未通知" | "已通知";
 type DisplayStatus = NotificationStatus | "已出貨";
@@ -62,7 +63,7 @@ export function ConfirmedLiveSaleOrdersPage() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const [status, setStatus] = useState<"全部" | DisplayStatus>("全部");
+  const [status, setStatus] = useState<(typeof confirmedOrderFilters)[number]>("全部");
   const [page, setPage] = useState(1);
   const [reloadKey, setReloadKey] = useState(0);
   const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 50, total: 0, totalPages: 1 });
@@ -121,7 +122,7 @@ export function ConfirmedLiveSaleOrdersPage() {
 
   const selectedOrders = useMemo(() => orders.filter((item) => selectedIds.includes(item.id)), [orders, selectedIds]);
   const printableOrders = selectedOrders.filter((item) => item.order.status !== "已取消");
-  const shippableOrders = selectedOrders.filter((item) => item.order.status === "預購中" || item.order.status === "未出貨");
+  const shippableOrders = selectedOrders.filter((item) => isUnshippedOrder(item.order.status));
   const allVisibleSelected = Boolean(orders.length) && orders.every((item) => selectedIds.includes(item.id));
 
   const toggleOrder = (id: string) => {
@@ -291,7 +292,13 @@ export function ConfirmedLiveSaleOrdersPage() {
             </div>
             <span className="text-xs text-[#807A71]">本頁 {orders.length} 筆／共 {pagination.total} 筆</span>
           </div>
-          <div className="flex gap-2 overflow-x-auto">{(["全部", "未通知", "已通知", "已出貨"] as const).map((item) => <button key={item} onClick={() => setStatus(item)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>{item}</button>)}</div>
+          <div role="group" aria-label="篩選訂單狀況" className="flex flex-wrap gap-2">
+            {confirmedOrderFilters.map((item) => (
+              <button key={item} type="button" aria-pressed={status === item} onClick={() => setStatus(item)} className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold ${status === item ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>
+                {item}
+              </button>
+            ))}
+          </div>
           <div className="space-y-3 rounded-xl border border-[#D9E4DE] bg-[#F5F8F5] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-semibold text-[#4B5F50]" id="bulk-shipment-selection">

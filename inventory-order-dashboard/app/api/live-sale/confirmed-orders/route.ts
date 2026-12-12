@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { isConfirmedOrderFilter, matchesConfirmedOrderFilter } from "@/lib/confirmed-live-sale-order-status";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-const orderStatuses = ["未通知", "已通知", "已出貨"];
 
 const orderSelect = "id, order_number, order_date, status, payment_method, reconciliation_status, delivery_method, total, created_at, customers(id, name, line_name), order_items(id, product_name, quantity)";
 
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
     const startDate = text(url.searchParams.get("startDate"));
     const endDate = text(url.searchParams.get("endDate"));
     const query = text(url.searchParams.get("query"));
-    const status = text(url.searchParams.get("status"));
+    const status = text(url.searchParams.get("status")) || "全部";
     const campaignId = text(url.searchParams.get("campaignId"));
     const requestedPage = Number(url.searchParams.get("page") ?? "1");
     const requestedPageSize = Number(url.searchParams.get("pageSize") ?? "50");
@@ -66,7 +66,7 @@ export async function GET(request: NextRequest) {
     if (startDate && endDate && startDate > endDate) {
       return NextResponse.json({ message: "結束日期不可早於起始日期。" }, { status: 400 });
     }
-    if (status && !orderStatuses.includes(status)) {
+    if (!isConfirmedOrderFilter(status)) {
       return NextResponse.json({ message: "已結單訂單狀況不正確。" }, { status: 400 });
     }
     if (campaignId && !uuidPattern.test(campaignId)) {
@@ -148,7 +148,7 @@ export async function GET(request: NextRequest) {
       })
       .filter((row): row is NonNullable<typeof row> => Boolean(row))
       .filter((row) => (!startDate || row.order.order_date >= startDate) && (!endDate || row.order.order_date <= endDate))
-      .filter((row) => !status || row.display_status === status)
+      .filter((row) => matchesConfirmedOrderFilter(status, row.order.status, row.display_status))
       .filter((row) => matchesSearch(row, query))
       .sort((left, right) => right.order.order_date.localeCompare(left.order.order_date) || right.created_at.localeCompare(left.created_at));
 
