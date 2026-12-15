@@ -1,10 +1,9 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import type { SettlementOrderOption } from "@/lib/finance-settlement-orders";
 
-type Customer = { id: string; name: string; line_name: string };
 type Supplier = { id: string; name: string; country: string };
-type OrderOption = { id: string; order_number: string; order_date: string; status: string; reconciliation_status: string; customers: Customer | null };
 type EntryType = "customer_payment" | "supplier_payment" | "opening_cash";
 type CurrencyCode = "TWD" | "KRW" | "JPY";
 type MajorCategory = "income" | "expense" | "opening";
@@ -71,7 +70,8 @@ const isClaimed = (transaction: Transaction) => Boolean(transaction.credit_card_
 
 export function FinancePage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
-  const [orders, setOrders] = useState<OrderOption[]>([]);
+  const [orders, setOrders] = useState<SettlementOrderOption[]>([]);
+  const [orderLoadError, setOrderLoadError] = useState("");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [cashBalances, setCashBalances] = useState<Record<CurrencyCode, number>>(emptyBalances);
   const [majorCategory, setMajorCategory] = useState<MajorCategory>("income");
@@ -110,8 +110,12 @@ export function FinancePage() {
     setLoading(true);
     setError("");
     try {
-      const [financeResponse, supplierResponse, orderResponse] = await Promise.all([fetch("/api/financial-transactions"), fetch("/api/suppliers"), fetch("/api/orders")]);
-      const [financeResult, supplierResult, orderResult] = await Promise.all([financeResponse.json(), supplierResponse.json(), orderResponse.json()]);
+      const [financeResponse, supplierResponse, orderResponse] = await Promise.all([
+        fetch("/api/financial-transactions"),
+        fetch("/api/suppliers"),
+        fetch("/api/financial-transactions/settlement-orders").catch(() => null),
+      ]);
+      const [financeResult, supplierResult, orderResult] = await Promise.all([financeResponse.json(), supplierResponse.json(), orderResponse?.json().catch(() => null)]);
       if (!financeResponse.ok) {
         setSetupRequired(Boolean(financeResult.setupRequired));
         throw new Error(financeResult.message ?? "無法讀取收支紀錄。");
@@ -120,7 +124,15 @@ export function FinancePage() {
       setTransactions(financeResult.transactions ?? []);
       setCashBalances({ ...emptyBalances(), ...(financeResult.cashBalances ?? {}) });
       if (supplierResponse.ok) setSuppliers(supplierResult.suppliers ?? []);
-      if (orderResponse.ok) setOrders(orderResult.orders ?? []);
+      if (orderResponse?.ok && Array.isArray(orderResult?.orders)) {
+        const options = orderResult.orders as SettlementOrderOption[];
+        setOrders(options);
+        setOrderId((current) => options.some((order) => order.id === current) ? current : "");
+        setOrderLoadError("");
+      } else {
+        setOrders([]);
+        setOrderLoadError(orderResult?.message || "無法讀取可結帳訂單，請重新整理後再試。");
+      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "無法讀取收支紀錄。");
     } finally {
@@ -177,6 +189,7 @@ export function FinancePage() {
         throw new Error(result.message ?? "無法儲存收支紀錄。");
       }
       setAmount("");
+      if (requiresOrder) setOrderId("");
       setNote("");
       setCardDetail("");
       setCounterpartyName("");
@@ -301,11 +314,12 @@ export function FinancePage() {
   };
 
   return <>
-    <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-[11px] font-bold tracking-[.18em] text-[#A09A90]">CASHFLOW</p><h1 className="mt-2 text-[29px] font-semibold tracking-[-.055em] text-[#292824] sm:text-[33px]">收支管理</h1><p className="mt-2 text-sm leading-6 text-[#7B766E]">依收入、支出與付款方式記帳；信用卡支出會列為代墊款，可在結帳後補登台幣金額並確認請款。</p></div><button type="button" onClick={() => { void load(); }} className="inline-flex h-11 items-center justify-center rounded-xl border border-[#E5E1DB] bg-white px-4 text-sm font-semibold text-[#58544D] hover:bg-[#FCFBF9]">重新整理</button></div>
+    <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-[11px] font-bold tracking-[.18em] text-[#A09A90]">CASHFLOW</p><h1 className="mt-2 text-[29px] font-semibold tracking-[-.055em] text-[#292824] sm:text-[33px]">收支管理</h1><p className="mt-2 text-sm leading-6 text-[#7B766E]">依收入、支出與付款方式記帳；信用卡支出會列為代墊款，可在結帳後補登台幣金額並確認請款。</p></div><button type="button" onClick={() => { void load(); }} className="inline-flex h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-xl border border-[#E5E1DB] bg-white px-4 text-sm! font-semibold text-[#58544D] hover:bg-[#FCFBF9]">重新整理</button></div>
 
     {error && <section className={`${cardClass} mb-5 border-[#F0D6C2] bg-[#FFF7F0] p-4 text-sm font-semibold text-[#9B562A]`}><p>{error}</p>{setupRequired && <p className="mt-2 text-xs font-normal leading-5">請先執行本次收支資料庫更新，完成後重新整理本頁即可開始使用。</p>}</section>}
     {notice && <section className={`${cardClass} mb-5 border-[#D8E6DA] bg-[#F2F7F2] p-4 text-sm font-semibold text-[#477154]`}>{notice}</section>}
 
+    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,.9fr)]">
     <section aria-labelledby="cash-balance-title">
       <h2 id="cash-balance-title" className="text-sm font-semibold text-[#58534C]">目前現金餘額</h2>
       <dl className="mt-2 grid grid-cols-3 gap-2 sm:gap-3 lg:gap-4">
@@ -319,18 +333,31 @@ export function FinancePage() {
       <p className="mt-2 text-xs text-[#8B847A]">只計算現金收支</p>
     </section>
 
-    <div className="mt-5 grid grid-cols-1 gap-5">
-      <section className={`${cardClass} p-5 sm:p-6`} aria-labelledby="finance-entry-title"><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">NEW ENTRY</p><h2 id="finance-entry-title" className="mt-2 text-xl font-semibold">新增收支紀錄</h2><p className="mt-2 text-sm leading-6 text-[#898379]">先選擇大分類與小分類，再填寫對象、付款方式與金額。</p><form className="mt-5 space-y-4" onSubmit={(event) => { void submit(event); }}><div className="grid grid-cols-3 gap-2">{([ ["income", "收入"], ["expense", "支出"], ["opening", "期初現金"] ] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setMajorCategory(value)} className={`min-h-12 rounded-xl border px-2 text-xs font-semibold ${majorCategory === value ? "border-[#87A18D] bg-[#EDF5EE] text-[#426349]" : "border-[#E5E1DB] bg-white text-[#777168] hover:bg-[#FCFBF9]"}`}>{label}</button>)}</div>
+      <section className={`${cardClass} min-w-0 p-5 sm:p-6`} aria-labelledby="finance-entry-title"><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">NEW ENTRY</p><h2 id="finance-entry-title" className="mt-2 text-xl font-semibold">新增收支紀錄</h2><p className="mt-2 text-sm leading-6 text-[#898379]">先選擇大分類與小分類，再填寫對象、付款方式與金額。</p><form className="mt-5 space-y-4" onSubmit={(event) => { void submit(event); }}><div className="grid grid-cols-3 gap-2">{([ ["income", "收入"], ["expense", "支出"], ["opening", "期初現金"] ] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setMajorCategory(value)} className={`min-h-12 rounded-xl border px-2 text-xs font-semibold ${majorCategory === value ? "border-[#87A18D] bg-[#EDF5EE] text-[#426349]" : "border-[#E5E1DB] bg-white text-[#777168] hover:bg-[#FCFBF9]"}`}>{label}</button>)}</div>
         {majorCategory !== "opening" && <label className="block text-sm font-semibold text-[#58534C]">小分類<div className="mt-2 grid grid-cols-3 gap-2">{(majorCategory === "income" ? incomeSubcategories : expenseSubcategories).map((item) => <button key={item} type="button" onClick={() => setSubCategory(item)} className={`min-h-10 rounded-xl border px-2 text-xs font-semibold ${subCategory === item ? "border-[#9EBAA4] bg-[#F2F7F2] text-[#426349]" : "border-[#E5E1DB] bg-white text-[#777168]"}`}>{item}</button>)}</div></label>}
-        {requiresOrder && <label className="block text-sm font-semibold text-[#58534C]">連結訂單<select value={orderId} onChange={(event) => setOrderId(event.target.value)} className={inputClass} required><option value="">選擇要結帳的訂單</option>{orders.filter((order) => order.status !== "已取消" && order.reconciliation_status !== "已付款").map((order) => <option key={order.id} value={order.id}>{order.order_number} · {order.customers?.name || "未指定客戶"} · {order.order_date} · {order.reconciliation_status}</option>)}</select><small className="mt-2 block text-xs font-normal leading-5 text-[#6B806F]">確認結帳並儲存後，這張訂單會自動更新為「已付款」。</small>{!orders.some((order) => order.status !== "已取消" && order.reconciliation_status !== "已付款") && !loading && <small className="mt-2 block text-xs font-normal text-[#A66932]">目前沒有可結帳的訂單。</small>}</label>}
+        {requiresOrder && <div>
+          <label className="block text-sm font-semibold text-[#58534C]">連結訂單
+            <select value={orderId} onChange={(event) => setOrderId(event.target.value)} className={`${inputClass} disabled:opacity-60`} disabled={loading || Boolean(orderLoadError) || !orders.length} required>
+              <option value="">{loading ? "載入可結帳訂單中…" : "選擇要結帳的訂單"}</option>
+              {([["general", "一般訂單"], ["live_sale", "連線訂單"]] as const).map(([source, label]) => {
+                const options = orders.filter((order) => order.order_source === source);
+                return options.length > 0 && <optgroup key={source} label={label}>
+                  {options.map((order) => <option key={order.id} value={order.id}>{order.order_number} · {order.customer_name || "未指定客戶"} · {order.order_date}{order.claim_number ? ` · ${order.claim_number}` : ""}</option>)}
+                </optgroup>;
+              })}
+            </select>
+          </label>
+          {orderLoadError && !loading ? <p role="alert" className="mt-2 text-xs leading-5 text-[#A66932]">{orderLoadError}</p>
+            : <p className="mt-2 text-xs leading-5 text-[#6B806F]">{!orders.length && !loading ? "目前沒有可結帳的訂單。" : "確認結帳並儲存後，這張訂單會自動更新為「已付款」。"}</p>}
+        </div>}
         {requiresSupplier && <label className="block text-sm font-semibold text-[#58534C]">供應商<select value={supplierId} onChange={(event) => setSupplierId(event.target.value)} className={inputClass} required><option value="">選擇供應商</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}{supplier.country ? ` · ${supplier.country}` : ""}</option>)}</select>{!suppliers.length && !loading && <small className="mt-2 block text-xs font-normal text-[#A66932]">尚未建立供應商，請先到採購與供應商新增資料。</small>}</label>}
         {majorCategory !== "opening" && !requiresOrder && !requiresSupplier && <label className="block text-sm font-semibold text-[#58534C]">{counterpartLabel}<input value={counterpartyName} onChange={(event) => setCounterpartyName(event.target.value)} placeholder={majorCategory === "income" ? "例如：零售客人姓名" : "例如：物流費用"} className={inputClass} required /></label>}
         {majorCategory === "opening" && <div className="rounded-xl bg-[#F8F6F2] px-4 py-3 text-xs leading-5 text-[#776F65]">第一次開始記帳時，輸入手上既有的現金。之後的現金收款與現金支出會自動加減餘額。</div>}
         <div className="grid gap-4 sm:grid-cols-3"><label className="block text-sm font-semibold text-[#58534C]">收支日期<input type="date" value={occurredOn} onChange={(event) => setOccurredOn(event.target.value)} className={inputClass} required /></label><label className="block text-sm font-semibold text-[#58534C]">付款方式<select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value)} className={inputClass}>{methods.map((method) => <option key={method} value={method}>{method}</option>)}</select></label><label className="block text-sm font-semibold text-[#58534C]">幣別<select value={currency} disabled={isCreditCardExpense && Boolean(regionCurrency[region])} onChange={(event) => setCurrency(event.target.value as CurrencyCode)} className={`${inputClass} disabled:cursor-not-allowed disabled:opacity-60`}>{currencies.map((item) => <option key={item} value={item}>{currencyLabel[item]}（{currencySymbol[item]}）</option>)}</select></label></div>
         {isCreditCardExpense && <div className="rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] p-4"><p className="text-sm font-semibold text-[#58534C]">信用卡代墊款明細</p><p className="mt-1 text-xs leading-5 text-[#8B847A]">選擇刷卡地區後會自動帶入幣別；選其他地區可自行選擇幣別。外幣代墊款可在信用卡結帳後補登實際台幣金額並確認請款。</p><div className="mt-3 grid gap-4 sm:grid-cols-2"><label className="block text-sm font-semibold text-[#58534C]">刷卡地區<select value={region} onChange={(event) => setRegion(event.target.value)} className={inputClass}>{Object.keys(regionCurrency).map((item) => <option key={item}>{item}</option>)}</select></label><label className="block text-sm font-semibold text-[#58534C]">明細／商家<input value={cardDetail} onChange={(event) => setCardDetail(event.target.value)} placeholder="例如：Olive Young 弘大店" className={inputClass} required /></label></div></div>}
-        <label className="block text-sm font-semibold text-[#58534C]">金額<input type="number" min="1" step="1" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="輸入金額" className={inputClass} required /></label><label className="block text-sm font-semibold text-[#58534C]">備註<span className="ml-1 text-xs font-normal text-[#9B958C]">（選填）</span><textarea value={note} onChange={(event) => setNote(event.target.value)} className="mt-2 min-h-24 w-full resize-y rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 py-3 text-sm font-normal text-[#49443D] outline-none focus:border-[#89A58E]" placeholder="例如：8 月貨款、客戶訂單尾款" /></label><button type="submit" disabled={saving || setupRequired} className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white transition hover:bg-[#46423D] disabled:cursor-not-allowed disabled:opacity-45">{saving ? "儲存中…" : requiresOrder ? "確認結帳並儲存" : "儲存收支紀錄"}</button></form></section>
+        <label className="block text-sm font-semibold text-[#58534C]">金額<input type="number" min="1" step="1" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="輸入金額" className={inputClass} required /></label><label className="block text-sm font-semibold text-[#58534C]">備註<span className="ml-1 text-xs font-normal text-[#9B958C]">（選填）</span><textarea value={note} onChange={(event) => setNote(event.target.value)} className="mt-2 min-h-24 w-full resize-y rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 py-3 text-sm font-normal text-[#49443D] outline-none focus:border-[#89A58E]" placeholder="例如：8 月貨款、客戶訂單尾款" /></label><button type="submit" disabled={saving || setupRequired || (requiresOrder && (loading || Boolean(orderLoadError) || !orderId))} className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white transition hover:bg-[#46423D] disabled:cursor-not-allowed disabled:opacity-45">{saving ? "儲存中…" : requiresOrder ? "確認結帳並儲存" : "儲存收支紀錄"}</button></form></section>
 
-      <section className={`${cardClass} min-w-0 overflow-hidden`} aria-labelledby="finance-history-title">
+      <section className={`${cardClass} min-w-0 overflow-hidden xl:col-span-2`} aria-labelledby="finance-history-title">
         <div className="flex flex-col gap-4 border-b border-[#F0EDE8] p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
           <div><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">TRANSACTION HISTORY</p><h2 id="finance-history-title" className="mt-2 text-xl font-semibold">收支紀錄</h2></div>
           <div className="flex gap-2 overflow-x-auto">{([ ["all", "全部"], ["income", "收入"], ["expense", "支出"] ] as const).map(([id, label]) => <button key={id} type="button" onClick={() => setFilter(id)} className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${filter === id ? "bg-[#292824] text-white" : "bg-[#F4F1ED] text-[#706A61]"}`}>{label}</button>)}</div>

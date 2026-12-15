@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { isArchivedSettlementOrder } from "@/lib/finance-settlement-orders";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -140,9 +141,10 @@ export async function POST(request: NextRequest) {
     const entryType = validation.majorCategory === "expense" ? "supplier_payment" : validation.majorCategory === "income" ? "customer_payment" : "opening_cash";
 
     if (validation.majorCategory === "income" && validation.subCategory === "訂單結帳") {
-      const { data: order, error } = await supabase.from("orders").select("id, order_number, customer_id, reconciliation_status, customers(name)").eq("id", validation.orderId).maybeSingle();
+      const { data: order, error } = await supabase.from("orders").select("id, order_number, customer_id, status, reconciliation_status, customers(name), live_sale_claims(live_sale_campaigns(status))").eq("id", validation.orderId).maybeSingle();
       if (error) throw error;
       if (!order) return NextResponse.json({ message: "找不到選擇的訂單。" }, { status: 400 });
+      if (order.status === "已取消" || isArchivedSettlementOrder(order.live_sale_claims)) return NextResponse.json({ message: "已取消或已封存的訂單不能結帳。" }, { status: 409 });
       if (!order.customer_id) return NextResponse.json({ message: "這張訂單尚未連結客戶，無法建立訂單結帳紀錄。" }, { status: 400 });
       if (order.reconciliation_status === "已付款") return NextResponse.json({ message: "這張訂單已完成結帳。" }, { status: 409 });
       const linkedCustomer = order.customers as unknown;
@@ -183,13 +185,18 @@ export async function POST(request: NextRequest) {
     if (error) throw error;
 
     if (orderId) {
-      const { error: orderUpdateError } = await supabase
+      const { data: updatedOrder, error: orderUpdateError } = await supabase
         .from("orders")
         .update({ reconciliation_status: "已付款", updated_at: new Date().toISOString() })
-        .eq("id", orderId);
-      if (orderUpdateError) {
+        .eq("id", orderId)
+        .neq("status", "已取消")
+        .eq("reconciliation_status", "未付款")
+        .select("id")
+        .maybeSingle();
+      if (orderUpdateError || !updatedOrder) {
         await supabase.from("financial_transactions").delete().eq("id", data.id);
-        throw orderUpdateError;
+        if (orderUpdateError) throw orderUpdateError;
+        return NextResponse.json({ message: "這張訂單的狀態已變更，請重新整理後再試。" }, { status: 409 });
       }
     }
 
