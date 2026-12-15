@@ -1,0 +1,17 @@
+{
+  "canvas": [
+    1080,
+    1920
+  ],
+  "fps": 30,
+  "duration_seconds": 3,
+  "final_bbox": [
+    326,
+    168,
+    766,
+    681
+  ],
+  "final_hold_seconds": 0.6,
+  "background": "transparent",
+  "codec": "ProRes 4444"
+}

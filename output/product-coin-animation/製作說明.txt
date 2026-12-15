@@ -1,0 +1,6 @@
+去背工具：內建 imagegen。
+提示：僅保留手中的 NiSi 產品包裝、吊掛耳與底部厚度，移除人物、手指和環境，輸出透明 PNG，保留原有外觀與文字。
+動畫：1080×1920，30 fps，3 秒，反覆縮放後於最後 0.6 秒停留原位置與大小。
+透明影片：product-pulse-transparent.mov（ProRes 4444）。
+preview.mp4 與 preview.gif 的棋盤格僅供預覽。
+產品經 AI 去背，包裝細節可能與原照略有差異。
