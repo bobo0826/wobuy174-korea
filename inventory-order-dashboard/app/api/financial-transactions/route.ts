@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { financeCurrencies as currencies, financeMonthRange, summarizeMonthlyCashflow, type MonthlyCashflowEntry } from "@/lib/finance-monthly";
 import { isArchivedSettlementOrder } from "@/lib/finance-settlement-orders";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
@@ -31,7 +32,6 @@ type CreditCardUpdateInput = FinancialTransactionInput & {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-const currencies = ["TWD", "KRW", "JPY"] as const;
 const incomeSubcategories = ["訂單結帳", "零售購買", "其他"] as const;
 const expenseSubcategories = ["供應商貨款", "貨款請款", "其他"] as const;
 const regionCurrency: Record<string, (typeof currencies)[number] | null> = { "台灣": "TWD", "韓國": "KRW", "日本": "JPY", "其他": null };
@@ -109,7 +109,9 @@ export async function GET(request: NextRequest) {
   try {
     const auth = await requireSignedIn(request);
     if (!auth.context) return auth.response!;
-    const { data, error } = await getSupabaseAdmin().from("financial_transactions").select(transactionSelect).order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).limit(200);
+    const supabase = getSupabaseAdmin();
+    const historyLimit = 200;
+    const { data, error } = await supabase.from("financial_transactions").select(transactionSelect).order("occurred_on", { ascending: false }).order("created_at", { ascending: false }).limit(historyLimit);
     if (error) throw error;
     const transactions = (data ?? []).map((transaction) => ({ ...transaction, currency: transaction.currency || "TWD" }));
     const cashBalances = transactions.reduce<Record<(typeof currencies)[number], number>>((balances, transaction) => {
@@ -117,7 +119,30 @@ export async function GET(request: NextRequest) {
       balances[transaction.currency as (typeof currencies)[number]] += transaction.direction === "income" ? transaction.amount : -transaction.amount;
       return balances;
     }, { TWD: 0, KRW: 0, JPY: 0 });
-    return withRefreshedSession(NextResponse.json({ transactions, cashBalances }), auth.context);
+    const month = financeMonthRange();
+    // Reuse history when it already covers the month. If its limit could truncate
+    // this month's entries, read the full date range without the history cap.
+    let monthlyTotals = null;
+    try {
+      if (transactions.length === historyLimit && transactions[historyLimit - 1].occurred_on >= month.start) {
+        const entries: MonthlyCashflowEntry[] = [];
+        for (let offset = 0; ; offset += historyLimit) {
+          const { data: page, error: pageError } = await supabase.from("financial_transactions")
+            .select("amount, currency, direction, entry_type, occurred_on")
+            .gte("occurred_on", month.start).lt("occurred_on", month.end)
+            .order("id").range(offset, offset + historyLimit - 1);
+          if (pageError) throw pageError;
+          entries.push(...(page ?? []));
+          if (!page || page.length < historyLimit) break;
+        }
+        monthlyTotals = summarizeMonthlyCashflow(entries, month);
+      } else {
+        monthlyTotals = summarizeMonthlyCashflow(transactions, month);
+      }
+    } catch {
+      // Keep balances and the history available even if the monthly summary fails.
+    }
+    return withRefreshedSession(NextResponse.json({ transactions, cashBalances, monthlyTotals }), auth.context);
   } catch (error) {
     if (missingFinancialSetup(error)) return NextResponse.json({ message: "收支資料庫需要更新，請先執行本次資料庫設定。", setupRequired: true }, { status: 503 });
     return NextResponse.json({ message: errorMessage(error, "無法讀取收支紀錄。") }, { status: 503 });

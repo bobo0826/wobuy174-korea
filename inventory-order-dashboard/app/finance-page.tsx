@@ -1,11 +1,11 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { financeCurrencies as currencies, type FinanceCurrency as CurrencyCode, type MonthlyCashflowTotals } from "@/lib/finance-monthly";
 import type { SettlementOrderOption } from "@/lib/finance-settlement-orders";
 
 type Supplier = { id: string; name: string; country: string };
 type EntryType = "customer_payment" | "supplier_payment" | "opening_cash";
-type CurrencyCode = "TWD" | "KRW" | "JPY";
 type MajorCategory = "income" | "expense" | "opening";
 type Transaction = {
   id: string;
@@ -52,7 +52,6 @@ const taipeiToday = () => {
   return `${value("year")}-${value("month")}-${value("day")}`;
 };
 
-const currencies: CurrencyCode[] = ["TWD", "KRW", "JPY"];
 const currencyLabel: Record<CurrencyCode, string> = { TWD: "台幣", KRW: "韓幣", JPY: "日幣" };
 const currencySymbol: Record<CurrencyCode, string> = { TWD: "NT$", KRW: "₩", JPY: "¥" };
 const regionCurrency: Record<string, CurrencyCode | null> = { "台灣": "TWD", "韓國": "KRW", "日本": "JPY", "其他": null };
@@ -74,6 +73,7 @@ export function FinancePage() {
   const [orderLoadError, setOrderLoadError] = useState("");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [cashBalances, setCashBalances] = useState<Record<CurrencyCode, number>>(emptyBalances);
+  const [monthlyTotals, setMonthlyTotals] = useState<MonthlyCashflowTotals | null>(null);
   const [majorCategory, setMajorCategory] = useState<MajorCategory>("income");
   const [subCategory, setSubCategory] = useState<string>("訂單結帳");
   const [orderId, setOrderId] = useState("");
@@ -123,6 +123,7 @@ export function FinancePage() {
       setSetupRequired(false);
       setTransactions(financeResult.transactions ?? []);
       setCashBalances({ ...emptyBalances(), ...(financeResult.cashBalances ?? {}) });
+      setMonthlyTotals(financeResult.monthlyTotals ?? null);
       if (supplierResponse.ok) setSuppliers(supplierResult.suppliers ?? []);
       if (orderResponse?.ok && Array.isArray(orderResult?.orders)) {
         const options = orderResult.orders as SettlementOrderOption[];
@@ -319,19 +320,43 @@ export function FinancePage() {
     {error && <section className={`${cardClass} mb-5 border-[#F0D6C2] bg-[#FFF7F0] p-4 text-sm font-semibold text-[#9B562A]`}><p>{error}</p>{setupRequired && <p className="mt-2 text-xs font-normal leading-5">請先執行本次收支資料庫更新，完成後重新整理本頁即可開始使用。</p>}</section>}
     {notice && <section className={`${cardClass} mb-5 border-[#D8E6DA] bg-[#F2F7F2] p-4 text-sm font-semibold text-[#477154]`}>{notice}</section>}
 
-    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,.9fr)]">
-    <section aria-labelledby="cash-balance-title">
-      <h2 id="cash-balance-title" className="text-sm font-semibold text-[#58534C]">目前現金餘額</h2>
-      <dl className="mt-2 grid grid-cols-3 gap-2 sm:gap-3 lg:gap-4">
-        {currencies.map((item) => (
-          <div key={item} className={`min-w-0 px-2.5 py-3 sm:p-4 lg:p-5 ${item === "TWD" ? "rounded-2xl border border-[#D9E4DE] bg-[#EEF4EF]" : cardClass}`}>
-            <dt className={`text-xs font-semibold ${item === "TWD" ? "text-[#58705E]" : "text-[#807A72]"}`}>{currencyLabel[item]}</dt>
-            <dd className={`mt-1.5 text-sm font-semibold leading-tight tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-xl lg:text-2xl ${item === "TWD" ? "text-[#31513A]" : "text-[#292824]"}`}>{money(cashBalances[item], item)}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="mt-2 text-xs text-[#8B847A]">只計算現金收支</p>
-    </section>
+    <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,.9fr)] xl:items-stretch">
+      <div className="min-w-0 lg:flex lg:flex-col">
+        <section aria-labelledby="cash-balance-title">
+          <h2 id="cash-balance-title" className="text-sm font-semibold text-[#58534C]">目前現金餘額</h2>
+          <dl className="mt-2 grid grid-cols-3 gap-2 sm:gap-3 lg:grid-cols-1 lg:gap-2">
+            {currencies.map((item) => (
+              <div key={item} className={`min-w-0 px-2.5 py-3 sm:p-4 lg:flex lg:items-baseline lg:justify-between lg:gap-3 lg:rounded-xl lg:px-4 lg:py-3 ${item === "TWD" ? "rounded-2xl border border-[#D9E4DE] bg-[#EEF4EF]" : cardClass}`}>
+                <dt className={`text-xs font-semibold lg:shrink-0 lg:text-sm ${item === "TWD" ? "text-[#58705E]" : "text-[#807A72]"}`}>{currencyLabel[item]}</dt>
+                <dd className={`mt-1.5 min-w-0 text-sm font-semibold leading-tight tracking-tight tabular-nums [overflow-wrap:anywhere] sm:text-xl lg:mt-0 lg:text-right ${item === "TWD" ? "text-[#31513A]" : "text-[#292824]"}`}>{money(cashBalances[item], item)}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-2 text-xs text-[#8B847A]">只計算現金收支</p>
+        </section>
+
+        <div className="mt-4 hidden gap-3 lg:grid xl:flex-1 xl:auto-rows-fr">
+          {([
+            ["income", "本月收入", "現金與轉帳，不含期初現金", "text-[#477154]"],
+            ["expense", "本月支出", "匯款、現金與信用卡", "text-[#975A33]"],
+          ] as const).map(([direction, title, description, tone]) => (
+            <section key={direction} aria-labelledby={`finance-month-${direction}`} className={`${cardClass} grid min-w-0 grid-rows-[auto_1fr_auto] gap-3 p-4`}>
+              <h2 id={`finance-month-${direction}`} className={`text-base font-semibold ${tone}`}>{title}</h2>
+              {monthlyTotals ? (
+                <dl className="grid content-evenly divide-y divide-[#F0EDE8] text-sm">
+                  {currencies.map((item) => (
+                    <div key={item} className="flex items-baseline justify-between gap-3 py-1.5">
+                      <dt className="shrink-0 text-[#746E65]">{currencyLabel[item]}</dt>
+                      <dd className={`min-w-0 text-right font-semibold tabular-nums [overflow-wrap:anywhere] ${tone}`}>{money(monthlyTotals[direction][item], item)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : <p className="self-center text-sm text-[#746E65]">{loading ? "載入本月統計中…" : "暫時無法讀取本月統計。"}</p>}
+              <p className="text-xs text-[#8B847A]">{description}</p>
+            </section>
+          ))}
+        </div>
+      </div>
 
       <section className={`${cardClass} min-w-0 p-5 sm:p-6`} aria-labelledby="finance-entry-title"><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">NEW ENTRY</p><h2 id="finance-entry-title" className="mt-2 text-xl font-semibold">新增收支紀錄</h2><p className="mt-2 text-sm leading-6 text-[#898379]">先選擇大分類與小分類，再填寫對象、付款方式與金額。</p><form className="mt-5 space-y-4" onSubmit={(event) => { void submit(event); }}><div className="grid grid-cols-3 gap-2">{([ ["income", "收入"], ["expense", "支出"], ["opening", "期初現金"] ] as const).map(([value, label]) => <button key={value} type="button" onClick={() => setMajorCategory(value)} className={`min-h-12 rounded-xl border px-2 text-xs font-semibold ${majorCategory === value ? "border-[#87A18D] bg-[#EDF5EE] text-[#426349]" : "border-[#E5E1DB] bg-white text-[#777168] hover:bg-[#FCFBF9]"}`}>{label}</button>)}</div>
         {majorCategory !== "opening" && <label className="block text-sm font-semibold text-[#58534C]">小分類<div className="mt-2 grid grid-cols-3 gap-2">{(majorCategory === "income" ? incomeSubcategories : expenseSubcategories).map((item) => <button key={item} type="button" onClick={() => setSubCategory(item)} className={`min-h-10 rounded-xl border px-2 text-xs font-semibold ${subCategory === item ? "border-[#9EBAA4] bg-[#F2F7F2] text-[#426349]" : "border-[#E5E1DB] bg-white text-[#777168]"}`}>{item}</button>)}</div></label>}
