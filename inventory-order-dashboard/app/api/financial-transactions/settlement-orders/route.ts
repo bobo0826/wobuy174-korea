@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
     for (let offset = 0; ; offset += pageSize) {
       const { data, error } = await supabase
         .from("orders")
-        .select("id, order_number, order_date, order_source, status, reconciliation_status, customer_id, customers(name), live_sale_claims(claim_number, live_sale_campaigns(status))")
+        .select("id, order_number, order_date, total, order_source, status, reconciliation_status, customer_id, customers(name, line_name), live_sale_claims(claim_number, live_sale_campaigns(status))")
         .in("order_source", ["general", "live_sale"])
         .eq("reconciliation_status", "未付款")
         .neq("status", "已取消")
