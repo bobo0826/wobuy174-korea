@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { confirmedOrderAmountLock, formatOrderAmountAdjustment, maxOrderAmount, orderAmountAdjustment, parseOrderAmount, type OrderAmountState } from "@/lib/order-amount";
 import { editableOrderStatuses, type OrderStatus } from "@/lib/order-status";
 
 type StoredProduct = {
@@ -16,8 +17,8 @@ type StoredProduct = {
 };
 
 type Customer = { id: string; name: string; line_name: string; customer_category?: string; preferred_delivery_method?: string; phone: string; address: string };
-type StoredItem = { id: string; product_id: string; product_name: string; category: string; unit_price: number; unit_cost: number; quantity: number };
-export type StoredOrder = {
+type StoredItem = { id: string; product_id: string; product_name: string; category: string; unit_price: number; unit_cost: number; quantity: number; products?: { specification: string } | null };
+export type StoredOrder = OrderAmountState & {
   id: string;
   order_number: string;
   order_date: string;
@@ -27,6 +28,8 @@ export type StoredOrder = {
   reconciliation_status: string;
   delivery_method: string;
   delivery_fee: number;
+  subtotal?: number;
+  total?: number;
   note: string;
   customers: Customer | null;
   order_items: StoredItem[];
@@ -35,6 +38,7 @@ export type StoredOrder = {
 type EditableLine = { productId: string; unitPrice: number; quantity: number };
 
 const button = "inline-flex h-10 items-center justify-center rounded-xl border border-[#DED9D1] bg-white px-3 text-sm font-semibold text-[#5E7665] disabled:cursor-not-allowed disabled:opacity-45";
+const money = (amount: number) => `NT$ ${amount.toLocaleString("zh-TW")}`;
 
 export function OrderEditor({ order, onClose, onSaved }: { order: StoredOrder; onClose: () => void; onSaved: (order: StoredOrder) => void }) {
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -56,6 +60,16 @@ export function OrderEditor({ order, onClose, onSaved }: { order: StoredOrder; o
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const savedSubtotal = order.subtotal ?? order.order_items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+  const savedAmount = order.total ?? savedSubtotal + order.delivery_fee;
+  const [amount, setAmount] = useState(String(savedAmount));
+  const [amountNotice, setAmountNotice] = useState("");
+  const [amountError, setAmountError] = useState("");
+  const isConfirmedLiveSale = order.order_source === "live_sale";
+  const amountLock = confirmedOrderAmountLock(order);
+  const parsedAmount = parseOrderAmount(amount);
+  const amountDirty = isConfirmedLiveSale && !amountLock && parsedAmount !== savedAmount;
+  const adjustment = parsedAmount === null ? null : orderAmountAdjustment(parsedAmount, savedSubtotal, order.delivery_fee);
   const shipped = order.status === "已出貨";
   const cancelled = order.status === "已取消";
 
@@ -121,7 +135,29 @@ export function OrderEditor({ order, onClose, onSaved }: { order: StoredOrder; o
     return result.order as StoredOrder;
   };
 
+  const saveAmount = async () => {
+    if (saving || amountLock || !amountDirty) return;
+    if (parsedAmount === null) {
+      setAmountError("請輸入零或正整數的台幣金額。");
+      return;
+    }
+    setSaving(true);
+    setAmountError("");
+    setAmountNotice("");
+    try {
+      const updated = await request({ action: "updateConfirmedAmount", amount: parsedAmount, expectedAmount: savedAmount });
+      onSaved(updated);
+      setAmount(String(updated.total ?? parsedAmount));
+      setAmountNotice("訂單金額已儲存。");
+    } catch (reason) {
+      setAmountError(reason instanceof Error ? reason.message : "無法儲存訂單金額。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
+    if (amountDirty) return;
     if (!shipped && (!customerId || !lines.length)) {
       setError(!customerId ? "請選擇客戶。" : "請至少保留一項商品。");
       return;
@@ -161,12 +197,32 @@ export function OrderEditor({ order, onClose, onSaved }: { order: StoredOrder; o
         <div>
           <p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">EDIT ORDER</p>
           <h2 className="mt-2 text-xl font-semibold">修改訂單</h2>
-          <p className="mt-2 text-sm text-[#7D776E]">{shipped ? "已出貨訂單僅可修改付款方式、付款狀態與訂單備註；其餘內容已鎖定以維持庫存紀錄正確。" : cancelled ? "此訂單已取消。可按「復原訂單」恢復為預購中，不會扣除庫存。" : "可完整修改客戶、訂單資訊、商品、金額、付款與配送。"}</p>
+          <p className="mt-2 text-sm text-[#7D776E]">{shipped ? isConfirmedLiveSale ? "已出貨的商品與庫存紀錄維持鎖定。符合條件的訂單可另外調整總額。" : "已出貨訂單僅可修改付款方式、付款狀態與訂單備註；其餘內容已鎖定以維持庫存紀錄正確。" : cancelled ? "此訂單已取消。可按「復原訂單」恢復為預購中，不會扣除庫存。" : "可完整修改客戶、訂單資訊、商品、金額、付款與配送。"}</p>
         </div>
         <button aria-label="關閉修改訂單" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#E7E2DB] text-lg">×</button>
       </div>
 
       {loading ? <p className="py-12 text-center text-sm text-[#8D877E]">載入修改資料中…</p> : <>
+        {isConfirmedLiveSale && <section aria-label="修改訂單金額" className="mt-5 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] p-4">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1 text-sm font-semibold sm:max-w-xs">訂單總額（含運）
+              <div className="mt-2 flex h-10 items-center gap-2 rounded-lg border border-[#E6E1DB] bg-white px-3 focus-within:border-[#78947E]">
+                <span aria-hidden="true" className="shrink-0 text-xs text-[#746E65]">NT$</span>
+                <input type="number" inputMode="numeric" min={0} max={maxOrderAmount} step={1} value={amount} disabled={saving || Boolean(amountLock)}
+                  onChange={(event) => { setAmount(event.target.value); setAmountError(""); setAmountNotice(""); }}
+                  className="min-w-0 flex-1 font-semibold tabular-nums outline-none disabled:text-[#817B72]" />
+              </div>
+            </label>
+            {!amountLock && <>
+              <button type="button" onClick={() => { void saveAmount(); }} disabled={saving || !amountDirty} className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-[#48664F] px-3 text-sm font-semibold text-white disabled:opacity-45">儲存金額</button>
+              {amountDirty && <button type="button" disabled={saving} onClick={() => { setAmount(String(savedAmount)); setAmountError(""); }} className={button}>還原金額</button>}
+            </>}
+          </div>
+          <p className="mt-2 text-xs text-[#746E65]">{amountLock ?? "只更新訂單總額與淨利，不變更商品數量、單價、庫存或付款狀態。"}</p>
+          {adjustment !== null && adjustment !== 0 && <p className="mt-1 text-xs font-semibold text-[#5E7665]">金額調整：{formatOrderAmountAdjustment(adjustment)}</p>}
+          {amountError && <p role="alert" className="mt-2 text-sm text-[#A35F37]">{amountError}</p>}
+          {amountNotice && <p role="status" className="mt-2 text-sm font-semibold text-[#477154]">{amountNotice}</p>}
+        </section>}
         <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <label className="text-sm font-semibold">訂單編號<input value={orderNumber} disabled={shipped} onChange={(event) => setOrderNumber(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-normal outline-none disabled:bg-[#F4F1EC]" /></label>
           <label className="text-sm font-semibold">訂單日期<input type="date" value={orderDate} disabled={shipped} onChange={(event) => setOrderDate(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-normal outline-none disabled:bg-[#F4F1EC]" /></label>
@@ -189,7 +245,8 @@ export function OrderEditor({ order, onClose, onSaved }: { order: StoredOrder; o
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button type="button" onClick={onClose} disabled={saving} className={button}>取消</button>
           {cancelled && <button type="button" onClick={() => { void restore(); }} disabled={saving} className="inline-flex h-10 items-center justify-center rounded-xl border border-[#D8E5DA] bg-[#EDF5EE] px-4 text-sm font-semibold text-[#45634C] disabled:opacity-45">復原訂單</button>}
-          <button type="button" onClick={() => { void save(); }} disabled={saving} className="inline-flex h-10 items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white disabled:opacity-45">{saving ? "儲存中…" : shipped ? "儲存付款與備註" : "儲存訂單修改"}</button>
+          {amountDirty && <p className="self-center text-xs text-[#746E65]">請先在上方儲存或還原訂單金額。</p>}
+          <button type="button" onClick={() => { void save(); }} disabled={saving || amountDirty} className="inline-flex h-10 items-center justify-center rounded-xl bg-[#292824] px-4 text-sm font-semibold text-white disabled:opacity-45">{saving ? "儲存中…" : shipped ? "儲存付款與備註" : "儲存訂單修改"}</button>
         </div>
       </>}
     </div>

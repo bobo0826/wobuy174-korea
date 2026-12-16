@@ -2,35 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { isOpenOrder, orderStatuses, type BulkOrderTarget, type OrderStatus } from "@/lib/order-status";
-import { OrderEditor } from "./order-editor-v3";
+import { formatOrderAmountAdjustment, orderAmountAdjustment } from "@/lib/order-amount";
+import { OrderEditor, type StoredOrder } from "./order-editor-v3";
 import { OrderBulkControls, planBulkOrderChange, saveBulkOrderChange } from "./order-bulk-controls";
 
 type Tone = "green" | "orange" | "blue" | "stone";
-type Customer = { id: string; name: string; line_name: string; phone: string; address: string };
-type StoredItem = {
-  id: string;
-  product_id: string;
-  product_name: string;
-  category: string;
-  unit_price: number;
-  unit_cost: number;
-  quantity: number;
-  products?: { specification: string } | null;
-};
-export type StoredOrder = {
-  id: string;
-  order_number: string;
-  order_date: string;
-  status: OrderStatus;
-  order_method: string;
-  payment_method: string;
-  reconciliation_status: string;
-  delivery_method: string;
-  delivery_fee: number;
-  note: string;
-  customers: Customer | null;
-  order_items: StoredItem[];
-};
+export type { StoredOrder } from "./order-editor-v3";
 const filters = ["全部", ...orderStatuses, "未付款"] as const;
 
 const currency = (value: number) => `NT$ ${value.toLocaleString("zh-TW")}`;
@@ -60,7 +37,8 @@ export function OrderDetail({ order, back, onUpdated, onDeleted, onInventoryChan
   const [error, setError] = useState("");
   const subtotal = order.order_items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
   const costTotal = order.order_items.reduce((sum, item) => sum + item.unit_cost * item.quantity, 0);
-  const total = subtotal + order.delivery_fee;
+  const total = order.total ?? subtotal + order.delivery_fee;
+  const adjustment = orderAmountAdjustment(total, subtotal, order.delivery_fee);
   const netProfit = total - costTotal;
   const customer = order.customers;
 
@@ -125,9 +103,9 @@ export function OrderDetail({ order, back, onUpdated, onDeleted, onInventoryChan
           <div className="md:hidden">
             <div className="grid grid-cols-[minmax(0,1fr)_34px_58px_58px_58px] gap-1 border-b border-[#F0EDE8] bg-[#FBFAF8] px-3 py-2.5 text-[10px] font-bold tracking-wide text-[#928C83]"><span>品名</span><span className="text-center">數量</span><span className="text-right">售價</span><span className="text-right">成本</span><span className="text-right text-[#477154]">淨利</span></div>
             <div className="divide-y divide-[#F0EDE8]">{order.order_items.map((item) => { const itemCost = item.unit_cost * item.quantity; const itemProfit = item.unit_price * item.quantity - itemCost; return <article key={item.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_34px_58px_58px_58px] items-center gap-1 px-3 py-3"><span className="min-w-0"><b className="block truncate text-sm text-[#403C36]">{item.product_name}</b><small className="mt-0.5 block truncate text-[11px] text-[#938D84]">{item.products?.specification || "—"}</small></span><span className="text-center text-xs font-semibold text-[#625D55]">{item.quantity}</span><b className="text-right text-xs text-[#403C36]">{currency(item.unit_price)}</b><span className="text-right text-[11px] text-[#817B72]">{currency(itemCost)}</span><span className={`text-right text-[11px] font-semibold ${itemProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}>{currency(itemProfit)}</span></article>; })}</div>
-            <div className="space-y-2.5 border-t border-[#E7E2DB] bg-[#FCFBF9] px-4 py-4 text-sm"><div className="flex justify-between text-[#777168]"><span>商品小計</span><span>{currency(subtotal)}</span></div><div className="flex justify-between text-[#777168]"><span>商品成本</span><span>{currency(costTotal)}</span></div>{order.delivery_method === "賣貨便" && <div className="flex justify-between text-[#777168]"><span>賣貨便運費</span><span>{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</span></div>}<div className="flex justify-between border-t border-[#E7E2DB] pt-3 text-base font-semibold"><span>訂單總額</span><span>{currency(total)}</span></div><div className={`flex justify-between font-semibold ${netProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}><span>訂單淨利</span><span>{currency(netProfit)}</span></div></div>
+            <div className="space-y-2.5 border-t border-[#E7E2DB] bg-[#FCFBF9] px-4 py-4 text-sm"><div className="flex justify-between text-[#777168]"><span>商品小計</span><span>{currency(subtotal)}</span></div><div className="flex justify-between text-[#777168]"><span>商品成本</span><span>{currency(costTotal)}</span></div>{order.delivery_method === "賣貨便" && <div className="flex justify-between text-[#777168]"><span>賣貨便運費</span><span>{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</span></div>}{adjustment !== 0 && <div className="flex justify-between text-[#777168]"><span>金額調整</span><span>{formatOrderAmountAdjustment(adjustment)}</span></div>}<div className="flex justify-between border-t border-[#E7E2DB] pt-3 text-base font-semibold"><span>訂單總額</span><span>{currency(total)}</span></div><div className={`flex justify-between font-semibold ${netProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}><span>訂單淨利</span><span>{currency(netProfit)}</span></div></div>
           </div>
-          <div className="hidden overflow-x-auto md:block"><table className="order-items-summary-table w-full min-w-[720px] text-left text-sm"><thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]"><tr><th className="px-6 py-3">品名</th><th className="px-3 py-3 text-center">數量</th><th className="px-3 py-3 text-right">售價</th><th className="px-3 py-3 text-right">成本</th><th className="px-6 py-3 text-right text-[#477154]">淨利</th></tr></thead><tbody className="divide-y divide-[#F0EDE8]">{order.order_items.map((item) => { const itemCost = item.unit_cost * item.quantity; const itemProfit = item.unit_price * item.quantity - itemCost; return <tr key={item.id}><td className="px-6 py-4"><b>{item.product_name}</b><small className="mt-1 block text-xs text-[#938D84]">{item.products?.specification || "—"}</small></td><td className="px-3 py-4 text-center">{item.quantity}</td><td className="px-3 py-4 text-right font-semibold">{currency(item.unit_price)}</td><td className="px-3 py-4 text-right">{currency(itemCost)}</td><td className={`px-6 py-4 text-right font-semibold ${itemProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}>{currency(itemProfit)}</td></tr>; })}</tbody><tfoot className="border-t border-[#E7E2DB] bg-[#FCFBF9] text-sm"><tr><td colSpan={5} className="px-6 py-4"><div className="ml-auto w-full max-w-[340px] space-y-2.5"><div className="flex items-center justify-between gap-8 text-[#777168]"><span>商品小計</span><span className="w-28 text-right">{currency(subtotal)}</span></div><div className="flex items-center justify-between gap-8 text-[#777168]"><span>商品成本</span><span className="w-28 text-right">{currency(costTotal)}</span></div>{order.delivery_method === "賣貨便" && <div className="flex items-center justify-between gap-8 text-[#777168]"><span>賣貨便運費</span><span className="w-28 text-right">{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</span></div>}<div className="border-t border-[#D9D3CB] pt-2.5"><div className="flex items-center justify-between gap-8 text-base font-semibold"><span>訂單總額</span><span className="w-28 text-right">{currency(total)}</span></div><div className={`mt-2 flex items-center justify-between gap-8 font-semibold ${netProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}><span>訂單淨利</span><span className="w-28 text-right">{currency(netProfit)}</span></div></div></div></td></tr></tfoot></table></div>
+          <div className="hidden overflow-x-auto md:block"><table className="order-items-summary-table w-full min-w-[720px] text-left text-sm"><thead className="bg-[#FBFAF8] text-[11px] text-[#928C83]"><tr><th className="px-6 py-3">品名</th><th className="px-3 py-3 text-center">數量</th><th className="px-3 py-3 text-right">售價</th><th className="px-3 py-3 text-right">成本</th><th className="px-6 py-3 text-right text-[#477154]">淨利</th></tr></thead><tbody className="divide-y divide-[#F0EDE8]">{order.order_items.map((item) => { const itemCost = item.unit_cost * item.quantity; const itemProfit = item.unit_price * item.quantity - itemCost; return <tr key={item.id}><td className="px-6 py-4"><b>{item.product_name}</b><small className="mt-1 block text-xs text-[#938D84]">{item.products?.specification || "—"}</small></td><td className="px-3 py-4 text-center">{item.quantity}</td><td className="px-3 py-4 text-right font-semibold">{currency(item.unit_price)}</td><td className="px-3 py-4 text-right">{currency(itemCost)}</td><td className={`px-6 py-4 text-right font-semibold ${itemProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}>{currency(itemProfit)}</td></tr>; })}</tbody><tfoot className="border-t border-[#E7E2DB] bg-[#FCFBF9] text-sm"><tr><td colSpan={5} className="px-6 py-4"><div className="ml-auto w-full max-w-[340px] space-y-2.5"><div className="flex items-center justify-between gap-8 text-[#777168]"><span>商品小計</span><span className="w-28 text-right">{currency(subtotal)}</span></div><div className="flex items-center justify-between gap-8 text-[#777168]"><span>商品成本</span><span className="w-28 text-right">{currency(costTotal)}</span></div>{order.delivery_method === "賣貨便" && <div className="flex items-center justify-between gap-8 text-[#777168]"><span>賣貨便運費</span><span className="w-28 text-right">{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</span></div>}{adjustment !== 0 && <div className="flex items-center justify-between gap-8 text-[#777168]"><span>金額調整</span><span className="w-28 text-right">{formatOrderAmountAdjustment(adjustment)}</span></div>}<div className="border-t border-[#D9D3CB] pt-2.5"><div className="flex items-center justify-between gap-8 text-base font-semibold"><span>訂單總額</span><span className="w-28 text-right">{currency(total)}</span></div><div className={`mt-2 flex items-center justify-between gap-8 font-semibold ${netProfit < 0 ? "text-[#A66932]" : "text-[#477154]"}`}><span>訂單淨利</span><span className="w-28 text-right">{currency(netProfit)}</span></div></div></div></td></tr></tfoot></table></div>
         </section>
       </div>
       <aside className="space-y-5">

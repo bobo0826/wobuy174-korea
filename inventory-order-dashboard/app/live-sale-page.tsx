@@ -64,6 +64,8 @@ type ConvertedOrder = {
   reconciliation_status: string;
   delivery_method: string;
   total: number;
+  delivery_fee?: number;
+  net_profit?: number;
   order_items?: Array<{ product_id: string | null; quantity: number }>;
 };
 type Claim = {
@@ -1437,6 +1439,11 @@ function CampaignDetailPage({
     let hasUnmatchedCost = false;
     for (const claim of detail?.claims ?? []) {
       if (!(["待結帳", "已結帳", "已轉訂單"] as ClaimStatus[]).includes(claim.status)) continue;
+      if (claim.converted_order?.status === "已取消") continue;
+      if (typeof claim.converted_order?.net_profit === "number") {
+        total += claim.converted_order.net_profit - (claim.converted_order.delivery_fee ?? 0);
+        continue;
+      }
       for (const item of claim.items) {
         const product = item.product_id ? catalogById.get(item.product_id) : undefined;
         const liveProduct = item.live_sale_product_id ? liveProductById.get(item.live_sale_product_id) : undefined;
@@ -2244,7 +2251,7 @@ function CampaignDetailPage({
         <Metric
           label="目前連線業績"
           value={money(summary.activeAmount)}
-          note="未取消喊單總額"
+          note="未取消訂單，不含運費"
           compact
         />
         <Metric

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatOrderAmountAdjustment, orderAmountAdjustment } from "@/lib/order-amount";
 
 type SlipItem = {
   id: string;
@@ -30,6 +31,8 @@ const displayDate = (value: string) => value ? value.replaceAll("-", " / ") : "�
 function ShippingSlipSheet({ order, index }: { order: SlipOrder; index: number }) {
   const customer = order.customers;
   const itemCount = order.order_items.reduce((sum, item) => sum + item.quantity, 0);
+  const subtotal = order.order_items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
+  const adjustment = orderAmountAdjustment(order.total, subtotal, order.delivery_fee);
 
   return <section className={`shipping-slip-sheet min-h-[1123px] overflow-hidden rounded-2xl border border-[#726B62] bg-white print:rounded-none print:border-0 ${index ? "mt-8" : ""}`}>
     <header className="flex items-start justify-between gap-4 border-b border-[#817A71] px-6 py-5">
@@ -50,7 +53,7 @@ function ShippingSlipSheet({ order, index }: { order: SlipOrder; index: number }
       <div className="shipping-slip-item-list overflow-hidden rounded-xl border border-[#777067]">
         <div className="shipping-slip-item-heading grid grid-cols-[minmax(0,1fr)_72px_44px_80px] gap-2 bg-[#EEECE7] px-4 py-3 text-[11px] font-semibold text-[#4F4A43]"><span>商品名稱／規格</span><span className="text-right">售價</span><span className="text-right">數量</span><span className="text-right">總計</span></div>
         {order.order_items.map((item) => <div key={item.id} className="shipping-slip-item-row grid grid-cols-[minmax(0,1fr)_72px_44px_80px] gap-2 border-t border-[#AAA49B] px-4 py-3.5 text-sm"><span className="min-w-0 [overflow-wrap:anywhere]"><b className="block text-sm">{item.product_name}</b><small className="mt-1 block text-xs text-[#4F4A43]">{item.products?.specification || "—"}</small></span><b className="text-right text-xs">{currency(item.unit_price)}</b><b className="text-right text-sm">× {item.quantity}</b><b className="text-right text-xs">{currency(item.unit_price * item.quantity)}</b></div>)}
-        <div className="shipping-slip-item-row flex items-center justify-end gap-5 border-t border-[#777067] bg-[#F4F2EE] px-4 py-3.5 text-sm">{order.delivery_method === "賣貨便" && <p className="text-[#403C37]">運費：{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</p>}<p className="font-semibold">訂單總額：{currency(order.total)}</p></div>
+        <div className="shipping-slip-item-row flex flex-wrap items-center justify-end gap-x-5 gap-y-1 border-t border-[#777067] bg-[#F4F2EE] px-4 py-3.5 text-sm">{order.delivery_method === "賣貨便" && <p className="text-[#403C37]">運費：{order.delivery_fee ? currency(order.delivery_fee) : "免運"}</p>}{adjustment !== 0 && <p className="text-[#403C37]">金額調整：{formatOrderAmountAdjustment(adjustment)}</p>}<p className="font-semibold">訂單總額：{currency(order.total)}</p></div>
       </div>
     </section>
   </section>;

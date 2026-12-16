@@ -93,10 +93,14 @@ function buildCampaignDetail(
 
   for (const claim of hydratedClaims) {
     const status = claim.status as ClaimStatus;
-    const amount = Number(claim.claim_total) || 0;
+    const converted = claim.converted_order;
+    const amount = converted && typeof converted.total === "number"
+      ? Math.max(0, converted.total - (Number(converted.delivery_fee) || 0))
+      : Number(claim.claim_total) || 0;
+    const countsAsRevenue = status !== "已取消" && converted?.status !== "已取消";
     summary.claimCount += 1;
-    if (status !== "已取消") summary.activeAmount += amount;
-    if (status === "已結帳" || status === "已轉訂單") summary.paidAmount += amount;
+    if (countsAsRevenue) summary.activeAmount += amount;
+    if (countsAsRevenue && (status === "已結帳" || status === "已轉訂單")) summary.paidAmount += amount;
     if (status === "待結帳") summary.pendingAmount += amount;
     if (status === "待核對") summary.unresolvedCount += 1;
     if (status === "已取消") continue;
@@ -218,7 +222,7 @@ export async function GET(request: NextRequest, { params }: Context) {
     if (liveSaleProductError) throw liveSaleProductError;
     const convertedOrderIds = [...new Set((claims ?? []).map((claim) => claim.converted_order_id).filter((orderId): orderId is string => typeof orderId === "string" && uuidPattern.test(orderId)))];
     const { data: convertedOrders, error: convertedOrderError } = convertedOrderIds.length
-      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, total, order_items(product_id, product_name, category, quantity)").in("id", convertedOrderIds)
+      ? await supabase.from("orders").select("id, order_number, status, payment_method, reconciliation_status, delivery_method, delivery_fee, total, net_profit, order_items(product_id, product_name, category, quantity)").in("id", convertedOrderIds)
       : { data: [], error: null };
     if (convertedOrderError) throw convertedOrderError;
     const productIds = [...new Set([
