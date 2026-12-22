@@ -8,7 +8,7 @@ const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
 function validateParent(country: string, category: string) {
   if (!country || !category) return "請先選擇國家與商品分類。";
-  if (country.length > 30 || category.length > 40) return "分類資料不正確。";
+  if (country.length > 30 || Array.from(category).length > 60) return "分類資料不正確。";
   return "";
 }
 

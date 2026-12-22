@@ -3,7 +3,9 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { editableOrderStatuses } from "@/lib/order-status";
+import { defaultProductCategories as productCategoriesByCountry } from "@/lib/product-category-settings";
 import { InstallAppButton } from "./pwa-install";
+import { ProductCategorySettings } from "./product-category-settings";
 
 const deferredPage = () => <section className="rounded-2xl border border-[#E9E5DF] bg-white p-8 text-center text-sm font-semibold text-[#7B766E]">頁面載入中…</section>;
 const Dashboard = dynamic(() => import("./dashboard-summary").then((module) => module.Dashboard), { loading: deferredPage });
@@ -250,14 +252,6 @@ const toProduct = (record: StoredProduct): Product => ({
   supplierName: record.suppliers?.name ?? "",
 });
 
-const productCategoriesByCountry: Record<string, string[]> = {
-  "韓國": ["棉被", "美妝", "藥局", "潮牌", "專櫃", "食品", "文創", "大創", "正版IP", "襪子", "其他"],
-  "日本": ["藥妝", "3COIN", "正版IP", "專櫃", "批發", "食品", "其他"],
-  "大陸": ["其他"],
-  "台灣": ["其他"],
-  "其他": ["其他"],
-};
-
 const productSubcategoriesByCountry: Record<string, Record<string, string[]>> = {
   "韓國": {
     "棉被": ["涼感被", "四季被", "秒睡枕", "睡袋", "枕頭套"],
@@ -271,7 +265,7 @@ const productSubcategoriesByCountry: Record<string, Record<string, string[]>> = 
 const subcategoryOptionsFor = (country: string, category: string) => productSubcategoriesByCountry[country]?.[category] ?? [];
 const taxonomyLabel = (product: Pick<Product, "country" | "category" | "subcategory">) => [product.country, product.category, product.subcategory].filter(Boolean).join(" · ");
 
-type CustomCategory = { id: string; name: string };
+type CustomCategory = { name: string };
 type CustomSubcategory = { id: string; name: string };
 
 function uniqueSubcategories(...groups: string[][]) {
@@ -279,22 +273,19 @@ function uniqueSubcategories(...groups: string[][]) {
 }
 
 function useProductCategoryOptions(country: string) {
-  const [customCategories, setCustomCategories] = useState<string[]>([]);
+  const [loaded, setLoaded] = useState<{ country: string; names: string[]; managed: boolean } | null>(null);
 
   useEffect(() => {
     let active = true;
-    if (!country) {
-      setCustomCategories([]);
-      return () => { active = false; };
-    }
+    if (!country) return;
 
     const load = async () => {
       try {
         const params = new URLSearchParams({ country });
-        const response = await fetch(`/api/product-categories?${params.toString()}`);
+        const response = await fetch(`/api/product-categories?${params.toString()}`, { cache: "no-store" });
         const result = await response.json();
         if (response.ok && active) {
-          setCustomCategories((result.categories as CustomCategory[] ?? []).map((item) => item.name));
+          setLoaded({ country, managed: result.managed === true, names: (result.categories as CustomCategory[] ?? []).map((item) => item.name) });
         }
       } catch {
         // 預設分類仍可使用；自訂分類會在下次成功讀取時出現。
@@ -314,14 +305,15 @@ function useProductCategoryOptions(country: string) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.message ?? "無法新增商品分類。");
     const savedName = typeof result.category?.name === "string" ? result.category.name : name.trim();
-    setCustomCategories((current) => uniqueSubcategories(current, [savedName]));
+    setLoaded((current) => ({
+      country, managed: current?.country === country && current.managed,
+      names: uniqueSubcategories(current?.country === country ? current.names : [], [savedName]),
+    }));
     return savedName;
   };
 
-  return {
-    options: uniqueSubcategories(productCategoriesByCountry[country] ?? [], customCategories),
-    addCustomCategory,
-  };
+  const current = loaded?.country === country ? loaded : null;
+  return { options: current?.managed ? current.names : uniqueSubcategories(productCategoriesByCountry[country] ?? [], current?.names ?? []), addCustomCategory };
 }
 
 function useProductSubcategoryOptions(country: string, category: string) {
@@ -1343,10 +1335,11 @@ function GenericPage({ view, go }: { view: "purchases" | "reports" | "settings";
   return <><Header eyebrow={info[0]} title={info[1]} description={info[2]}><Primary onClick={view === "purchases" ? () => go("newPurchase") : undefined}>{info[3]}</Primary></Header><div className="grid gap-5 md:grid-cols-2">{view === "purchases" ? <><Card className="p-6"><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">PURCHASE ORDERS</p><h2 className="mt-2 text-xl font-semibold">進行中的採購單</h2><div className="mt-5 space-y-4">{[["#PO-260721-04", "Seoul Daily", "今天", "待收貨"], ["#PO-260718-03", "Mori Select", "7/22", "部分收貨"], ["#PO-260716-02", "Atelier Home", "7/25", "已發送"]].map(([id, vendor, date, state]) => <div key={id} className="flex items-center justify-between border-b border-[#F0EDE8] pb-4"><span><b className="block text-sm">{id}</b><small className="mt-1 block text-xs text-[#938D84]">{vendor} · 預計 {date} 到貨</small></span><Pill tone="blue">{state}</Pill></div>)}</div></Card><Card className="p-6"><p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">SUPPLIERS</p><h2 className="mt-2 text-xl font-semibold">常用供應商</h2><p className="mt-2 text-sm text-[#898379]">集中管理供應商資料、交易條件與最低訂購量。</p><Secondary onClick={() => go("suppliers")} className="mt-6">管理供應商</Secondary></Card></> : view === "reports" ? <><Metric label="銷售總額" value="NT$ 284,600" note="本月累計 · +16.8%" accent/><Metric label="商品售罄率" value="72.4%" note="售出／可售庫存"/><Card className="p-6"><h2 className="font-semibold">銷售概況</h2><div className="mt-8 flex h-40 items-end gap-2">{[35,58,48,72,52,88,65,92,74,83,68,95].map((h,i) => <span key={i} className={`flex-1 rounded-t-md ${i===11?"bg-[#738C7A]":"bg-[#DFE8E1]"}`} style={{height:`${h}%`}} />)}</div></Card><Card className="p-6"><h2 className="font-semibold">本月熱銷商品</h2><div className="mt-5 space-y-4">{products.slice(0,3).map((product,i)=><div key={product.id}><div className="flex justify-between text-sm"><b>{product.name}</b><span className="text-[#5E7665]">{86-i*12} 件</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-[#F0EDE8]"><span className="block h-full rounded-full bg-[#86A28E]" style={{width:`${94-i*13}%`}}/></div></div>)}</div></Card></> : <><Card className="p-6"><h2 className="font-semibold">基本設定</h2><div className="mt-5 grid gap-4 sm:grid-cols-2">{[["品牌名稱","MUSE STOCK"],["預設幣別","TWD · 新台幣"],["時區","Asia/Taipei"],["訂單編號前綴","WB"]].map(([label,value])=><label key={label} className="text-sm font-semibold text-[#58534C]">{label}<input defaultValue={value} className="mt-2 h-11 w-full rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm font-normal outline-none"/></label>)}</div></Card><Card className="p-6"><h2 className="font-semibold">通知設定</h2><div className="mt-4 divide-y divide-[#F0EDE8]">{["低庫存提醒","待確認訂單提醒","取消訂單自動回補庫存"].map(title=><div key={title} className="flex items-center justify-between py-4"><span><b className="block text-sm">{title}</b><small className="mt-1 block text-xs text-[#938D84]">系統將在需要處理時通知管理人員。</small></span><span className="relative h-6 w-11 rounded-full bg-[#78957E]"><i className="absolute right-1 top-1 h-4 w-4 rounded-full bg-white"/></span></div>)}</div></Card></>}</div></>;
 }
 
-function SystemSettings({ currentUser, mobileToolbar, onSaveMobileToolbar }: {
+function SystemSettings({ currentUser, mobileToolbar, onSaveMobileToolbar, onCategoriesRenamed }: {
   currentUser: CurrentUser;
   mobileToolbar: MobileToolbarConfig;
   onSaveMobileToolbar: (value: MobileToolbarConfig) => void;
+  onCategoriesRenamed: () => void;
 }) {
   const isAdmin = currentUser.role === "admin";
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -1431,6 +1424,7 @@ function SystemSettings({ currentUser, mobileToolbar, onSaveMobileToolbar }: {
     <Header eyebrow="SETTINGS" title="系統設定" description="管理後台帳號、角色權限與系統偏好。" />
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
       <div className="space-y-5">
+        <ProductCategorySettings canEdit={isAdmin} onRenamed={onCategoriesRenamed} />
         <Card className="p-5 sm:p-6">
           <p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">MOBILE TOOLBAR</p>
           <h2 className="mt-2 text-xl font-semibold">手機下方工具欄</h2>
@@ -2456,7 +2450,7 @@ export default function Home() {
     setMenuOpen(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const content = view === "dashboard" ? <Dashboard go={go}/> : view === "orders" ? <OrdersV2 created={createdOrder} go={go} goLiveSale={() => go("liveSale")} onInventoryChanged={refreshProducts} initialQuery={orderSearchQuery} initialOrderId={orderSearchTargetId}/> : view === "liveSale" ? <LiveSalePage catalog={databaseProducts} openOrder={openLiveSaleOrder} openProduct={openProductFromLiveSale} onInventoryChanged={refreshProducts} back={() => go("orders")} initialCampaignId={liveSaleCampaignId} /> : view === "products" ? <Products catalog={catalog} openProduct={openProduct} openNewProduct={openNewProduct} openImportProducts={() => go("importProducts")} deleteProduct={deleteDatabaseProduct}/> : view === "product" ? <ProductPageCostV3 product={selectedProduct} stock={stock[String(selectedProduct.id)] ?? selectedProduct.available} back={returnFromProduct} backLabel={productReturnCampaignId ? "← 返回採購統整" : "商品資料庫"} openStock={() => go("stock")} copyProduct={() => copyProduct(selectedProduct)} editProduct={() => openEditProduct(selectedProduct)} openOrder={openProductOrder}/> : view === "editProduct" ? <EditProductCostV3 product={editingProduct ?? selectedProduct} back={() => go("product")} onUpdated={(product) => { updateDatabaseProduct(product); setEditingProduct(product); go("product"); }} /> : view === "newProduct" ? <NewProduct back={() => go("products")} onCreated={(product) => addDatabaseProducts([product])} initialProduct={productDraft}/> : view === "importProducts" ? <ImportProducts back={() => go("products")} onImported={addDatabaseProducts}/> : view === "newPurchase" ? <NewPurchaseForeignCosts key={purchaseDraft?.id ?? "new"} catalog={databaseProducts} initialPurchase={purchaseDraft} back={() => { setPurchaseDraft(null); go("purchases"); }} openSuppliers={() => go("suppliers")} onSaved={refreshProducts}/> : view === "purchases" ? <PurchasesPageV2 go={go} onInventoryChanged={refreshProducts} onEdit={(purchase) => { setPurchaseDraft(purchase); go("newPurchase"); }} /> : view === "finance" ? <FinancePage /> : view === "inventory" ? <InventoryManagement go={go}/> : view === "stock" ? <StockOverviewV2 catalog={databaseProducts} stock={stock} openProduct={openProduct} saveStockAdjustment={saveStockAdjustment}/> : view === "create" ? <CreateOrder catalog={catalog} stock={stock} confirmOrder={confirmOrder} back={() => go("orders")} openCustomers={() => go("customers")}/> : view === "settings" ? <SystemSettings currentUser={currentUser} mobileToolbar={mobileToolbar} onSaveMobileToolbar={saveMobileToolbar} /> : view === "customers" ? <CustomerManagement /> : view === "suppliers" ? <SupplierManagement /> : <GenericPage view={view} go={go}/>;
+  const content = view === "dashboard" ? <Dashboard go={go}/> : view === "orders" ? <OrdersV2 created={createdOrder} go={go} goLiveSale={() => go("liveSale")} onInventoryChanged={refreshProducts} initialQuery={orderSearchQuery} initialOrderId={orderSearchTargetId}/> : view === "liveSale" ? <LiveSalePage catalog={databaseProducts} openOrder={openLiveSaleOrder} openProduct={openProductFromLiveSale} onInventoryChanged={refreshProducts} back={() => go("orders")} initialCampaignId={liveSaleCampaignId} /> : view === "products" ? <Products catalog={catalog} openProduct={openProduct} openNewProduct={openNewProduct} openImportProducts={() => go("importProducts")} deleteProduct={deleteDatabaseProduct}/> : view === "product" ? <ProductPageCostV3 product={selectedProduct} stock={stock[String(selectedProduct.id)] ?? selectedProduct.available} back={returnFromProduct} backLabel={productReturnCampaignId ? "← 返回採購統整" : "商品資料庫"} openStock={() => go("stock")} copyProduct={() => copyProduct(selectedProduct)} editProduct={() => openEditProduct(selectedProduct)} openOrder={openProductOrder}/> : view === "editProduct" ? <EditProductCostV3 product={editingProduct ?? selectedProduct} back={() => go("product")} onUpdated={(product) => { updateDatabaseProduct(product); setEditingProduct(product); go("product"); }} /> : view === "newProduct" ? <NewProduct back={() => go("products")} onCreated={(product) => addDatabaseProducts([product])} initialProduct={productDraft}/> : view === "importProducts" ? <ImportProducts back={() => go("products")} onImported={addDatabaseProducts}/> : view === "newPurchase" ? <NewPurchaseForeignCosts key={purchaseDraft?.id ?? "new"} catalog={databaseProducts} initialPurchase={purchaseDraft} back={() => { setPurchaseDraft(null); go("purchases"); }} openSuppliers={() => go("suppliers")} onSaved={refreshProducts}/> : view === "purchases" ? <PurchasesPageV2 go={go} onInventoryChanged={refreshProducts} onEdit={(purchase) => { setPurchaseDraft(purchase); go("newPurchase"); }} /> : view === "finance" ? <FinancePage /> : view === "inventory" ? <InventoryManagement go={go}/> : view === "stock" ? <StockOverviewV2 catalog={databaseProducts} stock={stock} openProduct={openProduct} saveStockAdjustment={saveStockAdjustment}/> : view === "create" ? <CreateOrder catalog={catalog} stock={stock} confirmOrder={confirmOrder} back={() => go("orders")} openCustomers={() => go("customers")}/> : view === "settings" ? <SystemSettings currentUser={currentUser} mobileToolbar={mobileToolbar} onSaveMobileToolbar={saveMobileToolbar} onCategoriesRenamed={() => { void refreshProducts().catch(() => setProductsLoaded(false)); }} /> : view === "customers" ? <CustomerManagement /> : view === "suppliers" ? <SupplierManagement /> : <GenericPage view={view} go={go}/>;
   const isProductsView = view === "products" || view === "product" || view === "editProduct" || view === "newProduct" || view === "importProducts";
   const isMobileActive = (id: View) => view === id || (id === "products" && isProductsView);
   const isMobileToolbarActive = (target: MobileToolbarTarget) => target === "liveSale"
