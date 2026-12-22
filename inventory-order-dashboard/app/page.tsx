@@ -252,7 +252,7 @@ const toProduct = (record: StoredProduct): Product => ({
 
 const productCategoriesByCountry: Record<string, string[]> = {
   "韓國": ["棉被", "美妝", "藥局", "潮牌", "專櫃", "食品", "文創", "大創", "正版IP", "襪子", "其他"],
-  "日本": ["藥妝", "3COIN", "正版IP", "專櫃", "襪子", "食品", "其他"],
+  "日本": ["藥妝", "3COIN", "正版IP", "專櫃", "批發", "食品", "其他"],
   "大陸": ["其他"],
   "台灣": ["其他"],
   "其他": ["其他"],
