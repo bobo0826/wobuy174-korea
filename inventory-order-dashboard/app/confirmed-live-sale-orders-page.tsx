@@ -254,7 +254,7 @@ export function ConfirmedLiveSaleOrdersPage() {
                   {campaigns.map((campaign) => <option key={campaign.id} value={campaign.id}>{campaign.name}（{campaign.campaign_code}）</option>)}
                 </select>
               </label>
-              <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm text-[#928C84]">⌕<input value={query} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜尋訂單、檔期、客戶或商品" /></label>
+              <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-3 text-sm text-[#928C84]">⌕<input value={query} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜尋訂單編號、金額、客戶或商品" /></label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex h-10 min-w-0 items-center gap-1 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-xs text-[#6D675E]">起日<input aria-label="起始日期" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} className="min-w-0 flex-1 bg-transparent text-xs outline-none" /></label>
                 <label className="flex h-10 min-w-0 items-center gap-1 rounded-xl border border-[#E6E1DB] bg-[#FCFBF9] px-2 text-xs text-[#6D675E]">迄日<input aria-label="結束日期" type="date" value={endDate} onChange={(event) => setEndDate(event.target.value)} className="min-w-0 flex-1 bg-transparent text-xs outline-none" /></label>

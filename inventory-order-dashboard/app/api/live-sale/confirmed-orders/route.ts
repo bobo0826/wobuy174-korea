@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSignedIn, withRefreshedSession } from "@/lib/auth";
+import { confirmedOrderSearch } from "@/lib/confirmed-live-sale-order-search";
 import { isConfirmedOrderFilter, matchesConfirmedOrderFilter } from "@/lib/confirmed-live-sale-order-status";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
@@ -16,32 +17,6 @@ function errorMessage(error: unknown, fallback: string) {
 
 function text(value: string | null) {
   return value?.trim() ?? "";
-}
-
-function matchesSearch(
-  row: {
-    claim_number: string;
-    customer_name: string;
-    line_name: string;
-    campaign: { id: string; name: string; campaign_code: string } | null;
-    order: { order_number: string; order_items: Array<{ product_name: string }> };
-  },
-  query: string,
-) {
-  if (!query) return true;
-  const haystack = [
-    row.claim_number,
-    row.customer_name,
-    row.line_name,
-    row.campaign?.name,
-    row.campaign?.campaign_code,
-    row.order.order_number,
-    ...row.order.order_items.map((item) => item.product_name),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLocaleLowerCase("zh-Hant");
-  return haystack.includes(query.toLocaleLowerCase("zh-Hant"));
 }
 
 export async function GET(request: NextRequest) {
@@ -149,7 +124,7 @@ export async function GET(request: NextRequest) {
       .filter((row): row is NonNullable<typeof row> => Boolean(row))
       .filter((row) => (!startDate || row.order.order_date >= startDate) && (!endDate || row.order.order_date <= endDate))
       .filter((row) => matchesConfirmedOrderFilter(status, row.order.status, row.display_status, row.order.reconciliation_status))
-      .filter((row) => matchesSearch(row, query))
+      .filter(confirmedOrderSearch(query))
       .sort((left, right) => right.order.order_date.localeCompare(left.order.order_date) || right.created_at.localeCompare(left.created_at));
 
     const total = rows.length;
