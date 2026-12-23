@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin, requireSignedIn, withRefreshedSession } from "@/lib/auth";
-import { validProductCategoryName, validateProductCategoryChanges } from "@/lib/product-category-settings";
+import { validProductCategoryName, validateProductCategoryEdits } from "@/lib/product-category-settings";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -18,11 +18,18 @@ export async function GET(request: NextRequest) {
     const auth = await requireSignedIn(request);
     if (!auth.context) return auth.response!;
 
-    const country = text(new URL(request.url).searchParams.get("country"));
+    const { searchParams } = new URL(request.url);
+    const country = text(searchParams.get("country"));
     const countryError = validateCountry(country);
     if (countryError) return NextResponse.json({ message: countryError }, { status: 400 });
 
     const supabase = getSupabaseAdmin();
+    if (searchParams.get("details") === "1") {
+      const { data, error } = await supabase.rpc("get_product_category_details", { p_country: country });
+      if (error?.code === "PGRST202") return NextResponse.json({ message: "分類管理尚未啟用。" }, { status: 503 });
+      if (error) throw new Error(error.message);
+      return withRefreshedSession(NextResponse.json({ categories: data ?? [], managed: true }), auth.context);
+    }
     const { data: options, error: readError } = await supabase.rpc("get_product_category_names", { p_country: country });
     if (!readError) return withRefreshedSession(NextResponse.json({ categories: options ?? [], managed: true }), auth.context);
     if (readError.code !== "PGRST202") throw new Error(readError.message);
@@ -91,17 +98,18 @@ export async function PATCH(request: NextRequest) {
     const country = text(body?.country);
     const countryError = validateCountry(country);
     if (countryError) return NextResponse.json({ message: countryError }, { status: 400 });
-    const validation = validateProductCategoryChanges(body?.expected, body?.changes);
-    if (!validation) return NextResponse.json({ message: "請保留所有分類，名稱請填寫 1 到 60 個字，且不能重複。" }, { status: 400 });
+    const validation = validateProductCategoryEdits(body?.expected, body?.changes, body?.removed ?? []);
+    if (!validation) return NextResponse.json({ message: "分類名稱請填寫 1 到 60 個字，不可重複，也不能省略未刪除的分類。" }, { status: 400 });
 
-    const { data, error } = await getSupabaseAdmin().rpc("save_product_category_order", {
+    const { data, error } = await getSupabaseAdmin().rpc("save_product_category_settings", {
       p_country: country,
       p_expected: validation.expected,
       p_changes: validation.changes,
+      p_removed: validation.removed,
       p_performed_by: auth.context.profile.displayName,
     });
     if (error) {
-      const status = error.code === "22023" ? 400 : error.code === "40001" || error.code === "23505" ? 409 : 500;
+      const status = error.code === "22023" ? 400 : ["40001", "23505", "23503"].includes(error.code) ? 409 : 500;
       const message = error.code === "PGRST202" ? "分類設定尚未啟用。" :
         status === 500 ? "無法儲存分類設定，請稍後再試。" : error.message;
       return NextResponse.json({ message }, { status });

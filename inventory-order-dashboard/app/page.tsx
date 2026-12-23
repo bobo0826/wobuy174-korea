@@ -1422,8 +1422,8 @@ function SystemSettings({ currentUser, mobileToolbar, onSaveMobileToolbar, onCat
 
   return <>
     <Header eyebrow="SETTINGS" title="系統設定" description="管理後台帳號、角色權限與系統偏好。" />
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
-      <div className="space-y-5">
+    <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="min-w-0 space-y-5">
         <ProductCategorySettings canEdit={isAdmin} onRenamed={onCategoriesRenamed} />
         <Card className="p-5 sm:p-6">
           <p className="text-[11px] font-bold tracking-[.16em] text-[#A09A90]">MOBILE TOOLBAR</p>
